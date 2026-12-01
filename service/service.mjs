@@ -59,7 +59,9 @@ const setHanded = (tabId, on) => {
   try { fs.writeFileSync(HANDED, JSON.stringify([...handed]), { mode: 0o600 }); } catch (e) { log('cannot save handoffs:', e.message); }
 };
 // Popups the Browser panel saw an agent's page open, in windows of their own.
-let nextId = 1;
+// From the clock, not 1: a reply from before a restart that arrives late would
+// otherwise answer the new service's call with the same number (J10 sweep).
+let nextId = Date.now() * 1000;
 
 // Chrome's own list of profiles, so "Work" or "Profile 2" or the email
 // all find the same one. Read fresh each time: profiles come and go. Null when
@@ -3563,13 +3565,26 @@ async function keepToAgentChrome(cmd, args) {
   }
 }
 
+// A command counts as done once its reply is with the kernel, not just queued:
+// a restart's process.exit() drops what's still queued, and the CLI then sends
+// the command again, so a click or a typed text ran twice. At most 2 s, so a
+// client that never reads can't hold a restart off.
+const answer = (conn, msg) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, 2_000);
+    conn.write(line(msg), () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+
 async function onClientMessage(conn, msg) {
   const fn = commands[msg.cmd];
   let using = null; // the tab this command works in, for its marks
   busy++;
   try {
     if (['panelStill', 'panelShow', 'panelAttach', 'panelCdp', 'panelWindow', 'panelResume', 'panelShowChrome'].includes(msg.cmd)) {
-      conn.write(line({ id: msg.id, ok: true, result: await panel.dispatch(conn, msg) }));
+      await answer(conn, { id: msg.id, ok: true, result: await panel.dispatch(conn, msg) });
       return;
     }
     if (!fn) throw new Error(`unknown command ${msg.cmd}`);
@@ -3636,9 +3651,9 @@ async function onClientMessage(conn, msg) {
     if (readsBack && fillCount.get(args.tab) !== fillsBefore) throw new Error(`${msg.cmd} in tab ${args.tab} ran while 1Password fill was signing in there, so what it read is withheld. Run it again`);
     await refuseIfFilled();
     if (result.e) throw result.e;
-    conn.write(line({ id: msg.id, ok: true, result: msg.cmd === 'secret' ? result.r : redact(result.r), note }));
+    await answer(conn, { id: msg.id, ok: true, result: msg.cmd === 'secret' ? result.r : redact(result.r), note });
   } catch (e) {
-    conn.write(line({ id: msg.id, ok: false, error: redact(e.message) }));
+    await answer(conn, { id: msg.id, ok: false, error: redact(e.message) });
   } finally {
     busy--;
     if (using !== null) marks.end(using);
@@ -3727,6 +3742,8 @@ function watch(ino) {
     if (quitting) return;
     const now = fs.statSync(SOCKET, { throwIfNoEntry: false });
     if (now?.ino !== ino) {
+      // Like a code change, only once nothing is in flight, so no command is cut off and sent again.
+      if (busy) return;
       quitting = true;
       log('socket gone; exiting');
       process.exit(0);
@@ -3735,7 +3752,8 @@ function watch(ino) {
     if (busy || !stamp || stamp === code) return;
     quitting = true;
     log('code changed; exiting so a fresh service starts');
-    fs.rmSync(SOCKET, { force: true });
+    // Only our own: a service that lost a start-up race could otherwise remove the winner's.
+    if (fs.statSync(SOCKET, { throwIfNoEntry: false })?.ino === ino) fs.rmSync(SOCKET, { force: true });
     process.exit(0);
   }, 2_000).unref();
 }
