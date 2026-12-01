@@ -21,6 +21,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { HOME, SOCKET, line, lineReader } from '../service/wire.mjs';
 
 export const DIR = path.join(HOME, 'agent');
@@ -526,7 +527,17 @@ const ops = {
     return { data, at: Date.now() };
   },
 
+  // With the new code: a fresh copy of this host takes over before it goes.
+  // Nothing else started one for pages already open in the browser, so after
+  // a reload every agent working there waited 10 s and was told its tab was
+  // out of reach, until something asked for --profile agent (sweep, 1 Dec
+  // 2026). The new one adopts the browser as it is, and its tabs keep their
+  // ids (tab-ids.json). The lock is its from the start, so it isn't taken for
+  // a second host.
   async reload() {
+    const next = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: 'ignore', cwd: HOME });
+    next.unref();
+    if (next.pid) fs.writeFileSync(LOCK, String(next.pid));
     setTimeout(() => process.exit(0), 100);
     return true;
   },
@@ -683,7 +694,8 @@ const LOCK = path.join(DIR, 'host.pid');
 function lockedBy() {
   try {
     const pid = Number(fs.readFileSync(LOCK, 'utf8'));
-    if (!pid || pid === process.pid) return null;
+    // The host that started this one is handing over to it (reload).
+    if (!pid || pid === process.pid || pid === process.ppid) return null;
     // Its command too, not just that it runs: pids get reused.
     return execFileSync('/bin/ps', ['-o', 'args=', '-p', String(pid)]).toString().includes('agent-host.mjs') ? pid : null;
   } catch {
