@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { HOME, SOCKET, line, lineReader } from '../service/wire.mjs';
 
 export const DIR = path.join(HOME, 'agent');
@@ -670,12 +670,41 @@ function connectService(delay = 0) {
   }, delay);
 }
 
+// ---- One host at a time ----
+
+// Two hosts answering as the one browser knock each other off the service,
+// each taking the connection back as it reconnects, for as long as the browser
+// runs: one started while another was only reconnecting after a service
+// restart, or still restarting an updated browser (sweep, 1 Dec 2026). So a
+// host keeps its pid in agent/host.pid and a second one leaves. The file stays
+// when it exits: a pid there that isn't running tells the service the host has
+// gone, so it starts the next one without waiting for it to come back.
+const LOCK = path.join(DIR, 'host.pid');
+function lockedBy() {
+  try {
+    const pid = Number(fs.readFileSync(LOCK, 'utf8'));
+    if (!pid || pid === process.pid) return null;
+    // Its command too, not just that it runs: pids get reused.
+    return execFileSync('/bin/ps', ['-o', 'args=', '-p', String(pid)]).toString().includes('agent-host.mjs') ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 log('host up', os.hostname());
 // Said in the log, which is where the service's error points.
 process.on('uncaughtException', (e) => {
   log('failed:', e?.stack || e);
   process.exit(1);
 });
+const other = lockedBy();
+if (other) {
+  log('another host is running, pid', other, "so this one isn't needed");
+  // Once that's written: the log has only just opened.
+  await new Promise((r) => logFile.end(r));
+  process.exit(0);
+}
+fs.writeFileSync(LOCK, String(process.pid));
 await connectChrome().catch((e) => {
   log('failed to start:', e.message);
   process.exit(1);

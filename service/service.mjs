@@ -142,7 +142,15 @@ const nearly = (names, w) => names.filter((n) => n?.toLowerCase().includes(w));
 async function findProfile(want) {
   if (profiles.has(want)) return profiles.get(want);
   // The agent's own Chrome: started when it's first asked for (agent/agent-host.mjs).
-  if (String(want).toLowerCase() === 'agent' && !profiles.has('agent-chrome')) await startAgentChrome();
+  // Its host may only be reconnecting, as every host drops when the service
+  // restarts: waited for first, as ownerOf does, since a second host answering
+  // as the same browser knocks the first off the service and back again for as
+  // long as it runs (sweep, 1 Dec 2026). Not when its lock says it has gone
+  // (Helium quit), or the first open after a restart would wait for nothing.
+  if (String(want).toLowerCase() === 'agent' && !profiles.has(AGENT_INSTANCE)) {
+    if (!agentHostGone()) await reconnecting(AGENT_INSTANCE);
+    if (!profiles.has(AGENT_INSTANCE)) await startAgentChrome();
+  }
   const all = [...profiles.values()];
   if (!want) {
     if (all.length === 1) return all[0];
@@ -235,11 +243,31 @@ async function findProfile(want) {
   return opening.get(w);
 }
 
+// Tests start a fake (test/fakes/agent-host.mjs): the real one starts Helium.
+const AGENT_HOST = process.env.BROWSERBEAR_AGENT_HOST || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent', 'agent-host.mjs');
+// Whether the agents' browser's host has surely gone: the pid in its lock
+// (agent/agent-host.mjs) isn't running. No lock, or one that can't be read,
+// can't say.
+function agentHostGone() {
+  let pid;
+  try {
+    pid = Number(fs.readFileSync(path.join(HOME, 'agent', 'host.pid'), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e.code === 'ESRCH';
+  }
+}
+// Single-flight: every ask while one start is under way waits on that one.
 let agentChrome = null;
 function startAgentChrome() {
   agentChrome ||= (async () => {
-    const host = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent', 'agent-host.mjs');
-    spawn(process.execPath, [host], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
+    spawn(process.execPath, [AGENT_HOST], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
     // 40 s: the host may first have to end a browser that updated itself
     // underneath it and won't quit, then start it again (agent/agent-host.mjs).
     for (let i = 0; i < 400 && !profiles.has('agent-chrome'); i++) await sleep(100);
@@ -267,14 +295,22 @@ function call(profile, op, args = {}, timeoutMs = 30_000) {
   });
 }
 
+// A profile that may only be reconnecting, given up to RECONNECT_MS to come
+// back: every host drops for a moment when the service restarts (as it does
+// whenever its code changes), so one that dropped lately or hasn't said hello
+// since the start is likely on its way.
+async function reconnecting(instance) {
+  const recent = (at) => Date.now() - at < RECONNECT_MS;
+  if (profiles.has(instance) || !(recent(STARTED_AT) || recent(seen.drops.get(instance) ?? 0))) return;
+  for (const until = Date.now() + RECONNECT_MS; Date.now() < until && !profiles.has(instance); ) await sleep(250);
+}
+
 async function ownerOf(tabId) {
   // Agent-only: the agent's Chrome or nothing, for every command and every
   // CDP call, so a tab id that's also one of Mike's (the agent's start at
   // 1001) can't end up in his profile (Codex review, 6 Nov).
   if (agentOnlyOn()) {
-    if (!profiles.has(AGENT_INSTANCE) && (Date.now() - STARTED_AT < RECONNECT_MS || Date.now() - (seen.drops.get(AGENT_INSTANCE) ?? 0) < RECONNECT_MS)) {
-      for (const until = Date.now() + RECONNECT_MS; Date.now() < until && !profiles.has(AGENT_INSTANCE); ) await sleep(250);
-    }
+    await reconnecting(AGENT_INSTANCE);
     const agent = profiles.get(AGENT_INSTANCE);
     if (agent && (tabOwner.get(tabId) === AGENT_INSTANCE || (await call(agent, 'tabs')).some((t) => t.tabId === tabId))) {
       tabOwner.set(tabId, AGENT_INSTANCE);
@@ -287,14 +323,10 @@ async function ownerOf(tabId) {
   const known = profiles.get(tabOwner.get(tabId));
   if (known) return known;
   const was = tabOwner.get(tabId) ?? seen.tabs.get(tabId)?.instance;
-  // Its profile may only be reconnecting: every host drops for a moment when
-  // the service restarts (as it does whenever its code changes), and tab ids
-  // last until Chrome quits, so the tab is still there once it's back. Waited
-  // for first, so another profile that doesn't answer can't hold it up.
-  const recent = (at) => Date.now() - at < RECONNECT_MS;
-  if (was && !profiles.has(was) && (recent(STARTED_AT) || recent(seen.drops.get(was) ?? 0))) {
-    for (const until = Date.now() + RECONNECT_MS; Date.now() < until && !profiles.has(was); ) await sleep(250);
-  }
+  // Its profile may only be reconnecting, and tab ids last until Chrome quits,
+  // so the tab is still there once it's back. Waited for first, so another
+  // profile that doesn't answer can't hold it up.
+  if (was) await reconnecting(was);
   // The profile it was last seen in first, then the rest at once: one that
   // doesn't answer mustn't fail a tab that's in another.
   const unanswered = [];
