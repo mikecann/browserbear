@@ -239,22 +239,12 @@ const ops = {
   async open({ url }) {
     const viaBlank = /^(https?|file):/i.test(url);
     const first = viaBlank ? 'about:blank' : url;
-    let win = await bearWindow();
+    const { win, made } = await bearWindowOrNew(first);
     let tab;
-    // No await between seeing none being made and making it, or two opens at
-    // once would both make one.
-    if (!win && makingWindow) win = await makingWindow;
-    if (win) {
+    if (made) tab = made.tabs[0];
+    else {
       await ungroupAll(win.id);
       tab = await chrome.tabs.create({ url: first, active: true, windowId: win.id });
-    } else {
-      makingWindow = chrome.windows.create({ url: first, focused: false, width: 1280, height: 900 }).then(async (made) => {
-        await chrome.storage.session.set({ bearWindow: made.id });
-        return made;
-      }).finally(() => {
-        makingWindow = null;
-      });
-      tab = (await makingWindow).tabs[0];
     }
     if (!viaBlank) return tabInfo(await waitForLoad(tab.id));
     // Blank's own load finishes first, so it isn't taken for the page's.
@@ -936,11 +926,24 @@ function drawMark(mark, icon) {
   m.enforce(false);
 }
 
-// BrowserBear's window while open is making it. Two opens at once with none
-// (an agent's parallel commands, two threads starting together) made two, and
-// the tab in the one that wasn't kept counted as the user's, so the agent's
-// first click there was refused (the sweep of 1 Dec 2026).
-let makingWindow = null;
+// BrowserBear's window, or one made for the first tab, one open at a time from
+// looking to making. Two opens at once with none (an agent's parallel
+// commands, two threads starting together) made two, and the tab in the one
+// that wasn't kept counted as the user's, so the agent's first click there was
+// refused; sharing the one being made still let an open that had read the old
+// window's id make another (the sweep of 1 Dec 2026, and Gemini's review).
+let windowTurn = Promise.resolve();
+function bearWindowOrNew(first) {
+  const turn = windowTurn.then(async () => {
+    const win = await bearWindow();
+    if (win) return { win };
+    const made = await chrome.windows.create({ url: first, focused: false, width: 1280, height: 900 });
+    await chrome.storage.session.set({ bearWindow: made.id });
+    return { win: made, made };
+  });
+  windowTurn = turn.catch(() => {});
+  return turn;
+}
 
 async function bearWindow() {
   const { bearWindow: id } = await chrome.storage.session.get('bearWindow');
