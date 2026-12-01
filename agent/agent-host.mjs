@@ -689,10 +689,12 @@ function connectService(delay = 0) {
 // this (reload's handover) doesn't count.
 function otherHost() {
   const me = fileURLToPath(import.meta.url);
+  // Node running this very file, not an editor that has it open.
+  const running = new RegExp(`^\\S*\\bnode\\s+${me.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
   try {
-    for (const row of execFileSync('/bin/ps', ['-axo', 'pid=,args=']).toString().split('\n')) {
+    for (const row of execFileSync('/bin/ps', ['-axwwo', 'pid=,args=']).toString().split('\n')) {
       const [, pid, args] = /^\s*(\d+)\s+(.*)$/.exec(row) || [];
-      if (pid && Number(pid) !== process.pid && Number(pid) !== process.ppid && args.includes(me)) return Number(pid);
+      if (pid && Number(pid) !== process.pid && Number(pid) !== process.ppid && running.test(args.trim())) return Number(pid);
     }
   } catch {}
   return null;
