@@ -70,6 +70,56 @@ test("an agent's tab carries its thread's name and state until the thread is don
   assert.doesNotMatch(await browserbear('tabs'), /🐻/);
 });
 
+// A restarted service starts with no claims, but the extension keeps what it
+// drew and redraws it on every page load: a pill and "🐻 name ·" stayed on the
+// tab for good, with Stop and Open thread doing nothing.
+test("a restarted service takes off marks no thread has any more, but leaves a handed tab's", async (t) => {
+  const sent = []; // [tabId, mark] the service asked the extension to draw
+  const tabs = [
+    { tabId: 8, url: 'https://example.com/', title: 'Example', active: true, agent: true, bear: true },
+    { tabId: 9, url: 'https://login.example.com/', title: 'Sign in', active: false, agent: true, bear: true },
+  ];
+  const { browserbear, home } = await startBear(
+    t,
+    ({ op, args }) => {
+      if (op === 'open') return tabs[0];
+      if (op === 'tabs') return tabs;
+      if (op === 'handoff') return tabs[1];
+      if (op === 'mark') return sent.push([args.tabId, args.mark]), true;
+      if (op === 'cdp') return args.method === 'Accessibility.getFullAXTree' ? { nodes: [] } : {};
+      if (op === 'frames') return [];
+      throw new Error(`unexpected op ${op}`);
+    },
+    { BROWSERBEAR_MARK_TICK_MS: '100' },
+  );
+  const until = async (want, what) => {
+    for (let i = 0; i < 80; i++) {
+      if (await want()) return;
+      await sleep(100);
+    }
+    assert.fail(`never ${what}; marks were ${JSON.stringify(sent)}`);
+  };
+  await browserbear('open', 'https://example.com', '--profile', 'Work');
+  // Handed over with no --wait, so nothing watching it puts its claim back.
+  await browserbear('handoff', '9');
+  await until(() => sent.some(([id, m]) => id === 8 && m) && sent.some(([id, m]) => id === 9 && m?.state === 'yours'), 'drew both');
+  // Both are in what the service saw, on disk, before it goes.
+  const seenFile = path.join(home, 'seen-tabs.json');
+  await until(() => fs.existsSync(seenFile) && JSON.parse(fs.readFileSync(seenFile, 'utf8')).tabs.length === 2, 'saved both tabs');
+
+  const { pid } = JSON.parse(await browserbear('status'));
+  const before = sent.length;
+  process.kill(pid);
+  // The host starts a fresh one and says hello again.
+  await until(async () => {
+    const now = JSON.parse(await browserbear('status').catch(() => '{}'));
+    return now.pid && now.pid !== pid && now.profiles.length === 1;
+  }, 'came back');
+  await until(() => sent.slice(before).some(([id, m]) => id === 8 && m === null), 'took the marks off tab 8');
+  await sleep(500);
+  assert.ok(!sent.slice(before).some(([id]) => id === 9), "a handed tab's amber is left alone");
+});
+
 test("createMarks coalesces in-flight sends and backs off when mark times out", async (t) => {
   const prevTb = process.env.BROWSERBEAR_TB;
   process.env.BROWSERBEAR_TB = "";

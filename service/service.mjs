@@ -3669,6 +3669,23 @@ async function onClientMessage(conn, msg) {
   }
 }
 
+// A restarted service has no claims, but the extension keeps the marks it
+// drew and redraws them on every page load, so a pill and "🐻 name ·" stayed
+// on the tab for good, with Stop and Open thread doing nothing (the sweep of
+// 1 Dec 2026). So a profile saying hello loses them from its agents' tabs no
+// thread has a mark for. Each is checked and sent in one step: a thread's
+// mark sent after it goes down the same connection behind it, and the
+// extension draws the later one (markGen). Not handed tabs: a running
+// handoff --wait puts its bar back on its next look, and taking it off first
+// would blink the amber "over to you" out, or race that look and win.
+async function clearStaleMarks(p) {
+  const live = new Set((await call(p, 'tabs', {}, 5_000)).map((t) => t.tabId));
+  for (const [tabId, was] of seen.tabs) {
+    if (was.instance !== p.instance || !live.has(tabId) || handed.has(tabId) || marks.get(tabId)) continue;
+    call(p, 'mark', { tabId, mark: null }, 5_000).catch(() => {}); // closed since, or the profile went again
+  }
+}
+
 const server = net.createServer((conn) => {
   let role = null; // 'host' | 'client'
   let profile = null;
@@ -3695,6 +3712,7 @@ const server = net.createServer((conn) => {
         // Older extensions answer it with an "unknown op" error that has no
         // id, which onHostMessage drops.
         conn.write(line({ type: 'welcome', name: profile.name || null, email: profile.email || null, dir: profile.dir || null }));
+        clearStaleMarks(profile).catch((e) => log('cannot clear stale marks in', describe(profile), e.message));
         return;
       }
       if (role === 'host') return onHostMessage(profile, msg);
