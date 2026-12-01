@@ -2851,11 +2851,11 @@ const commands = {
   async tabs({ profile }) {
     const list = profile ? [await findProfile(profile)] : [...profiles.values()];
     const out = [];
-    const seen = new Set();
+    const listed = new Set();
     for (const p of list) {
       out.push(`${describe(p)}:`);
       for (const t of await call(p, 'tabs')) {
-        seen.add(t.tabId);
+        listed.add(t.tabId);
         remember(p.instance, t);
         // So an agent can tell its own tab from the user's on the same page.
         const user = handed.has(t.tabId) || (t.agent && t.bear === false) ? ' (handed to the user)' : t.agent === false && !claimed.has(t.tabId) ? " (the user's)" : '';
@@ -2863,8 +2863,18 @@ const commands = {
       }
     }
     // Handoffs of tabs that have since closed, so a later tab given the same id
-    // (Chrome starts them again after a restart) isn't taken for one.
-    if (!profile) for (const id of handed) if (!seen.has(id)) setHanded(id, false);
+    // (Chrome starts them again after a restart) isn't taken for one. Only in
+    // profiles that answered: one that's away (reconnecting, or the agents'
+    // browser after a reload) still has its tabs, and forgetting a handoff
+    // there made the tab the user was signing in on the agents' again. One
+    // whose profile isn't known isn't an agent's (those are in seen), so it
+    // counts as the user's without the handoff, and goes as before.
+    if (!profile) {
+      for (const id of handed) {
+        const was = tabOwner.get(id) ?? seen.tabs.get(id)?.instance;
+        if (!listed.has(id) && (!was || list.some((p) => p.instance === was))) setHanded(id, false);
+      }
+    }
     return out.join('\n');
   },
 

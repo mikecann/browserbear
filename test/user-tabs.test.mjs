@@ -5,7 +5,10 @@
 // easy; changing or closing one needs the user to have asked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startBear } from './harness.mjs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { startBear, root } from './harness.mjs';
+import { encodeNative, nativeReader } from '../service/wire.mjs';
 
 test("close, goto and the like refuse the user's own tabs; looking doesn't mark them", async (t) => {
   const closed = [];
@@ -131,4 +134,52 @@ test("a tab an agent opened that has left BrowserBear's window says so when refu
   await fails(browserbear('close', '20'), /was opened by an agent.*won't close it.*browserbear close 20 --user-tab/s);
   assert.doesNotMatch(await browserbear('claim', '20').catch((e) => e.stderr), /won't/);
   await browserbear('cdp', '20', 'Page.reload');
+});
+
+// Another profile's host into the same service, as in tab-gone.test.mjs.
+function addHost(t, env, hello, onOp) {
+  const host = spawn(process.execPath, [path.join(root, 'host', 'browserbear-host.mjs'), 'chrome-extension://y/'], { env });
+  host.stdout.on('data', nativeReader(async (msg) => {
+    if (msg.type) return;
+    try {
+      host.stdin.write(encodeNative({ id: msg.id, ok: true, result: await onOp(msg) }));
+    } catch (e) {
+      host.stdin.write(encodeNative({ id: msg.id, ok: false, error: e.message }));
+    }
+  }));
+  host.stdin.write(encodeNative({ type: 'hello', ...hello }));
+  t.after(() => host.kill());
+  return host;
+}
+
+// A tab handed over that stays in BrowserBear's window (a popup, or a profile
+// with no other window) is only the user's by the service's own record. A
+// plain `tabs` while its profile was away forgot that, and it was closable.
+test("a handoff in a profile that's away isn't forgotten by tabs", async (t) => {
+  const closed = [];
+  const bear = await startBear(t, ({ op }) => (op === 'tabs' ? [] : true));
+  const tab = { tabId: 30, url: 'https://accounts.example/', title: 'Sign in', active: true, agent: true, bear: true };
+  const onOp = ({ op, args }) => {
+    if (op === 'tabs') return [tab];
+    if (op === 'handoff') return tab;
+    if (op === 'close') return closed.push(args.tabId), true;
+    return true;
+  };
+  const hello = { instance: 'inst-2', email: 'you@example.com', version: 'test' };
+  const connected = async (want) => {
+    for (let i = 0; i < 50 && (await bear.browserbear('status')).includes('you@example.com') !== want; i++) await new Promise((r) => setTimeout(r, 100));
+  };
+  const first = addHost(t, bear.env, hello, onOp);
+  await connected(true);
+  assert.match(await bear.browserbear('handoff', '30'), /tab 30 is in front of the user/);
+
+  first.kill();
+  await connected(false);
+  await bear.browserbear('tabs');
+  addHost(t, bear.env, hello, onOp);
+  await connected(true);
+
+  assert.match(await bear.browserbear('tabs'), /\n {2}30\* .*\(handed to the user\)/);
+  await assert.rejects(bear.browserbear('close', '30'), (e) => (assert.match(e.stderr, /tab 30 is one an agent handed to the user/), true));
+  assert.deepEqual(closed, []);
 });
