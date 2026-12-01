@@ -16,6 +16,11 @@ const IDLE_DETACH_MS = 30_000;
 
 let port = null;
 const attached = new Map(); // tabId -> idle-detach timer
+// Tabs with a JS dialog (alert, confirm, "Leave site?") open. They stay
+// attached: Chrome tells only the session the dialog opened under that it has
+// closed, and seemingly lets only that one answer it, so after an idle detach
+// the service never heard the user had answered it (the sweep of 1 Dec 2026).
+const dialogs = new Set();
 // Cross-origin iframes run in their own process, so the tab's debugger session
 // can't see into them: a payments form in one (Google Play's signup, 10 Nov)
 // snapped as a bare [dialog]. Chrome attaches us to each one as a child
@@ -978,8 +983,8 @@ async function attach(tabId) {
   }
   clearTimeout(attached.get(tabId));
   // A cast of a page that isn't changing sends no frames, and so no acks:
-  // that's not idle.
-  attached.set(tabId, setTimeout(() => (casting.has(tabId) ? attach(tabId) : detach(tabId)), IDLE_DETACH_MS));
+  // that's not idle. Nor is a dialog waiting on an answer.
+  attached.set(tabId, setTimeout(() => (casting.has(tabId) || dialogs.has(tabId) ? attach(tabId) : detach(tabId)), IDLE_DETACH_MS));
 }
 
 // Points other extensions' frames in the tab at about:blank (and hides them),
@@ -1028,6 +1033,7 @@ async function blankExtensionFrames(tabId) {
 function forgetFrames(tabId) {
   frameSessions.delete(tabId);
   autoAttached.delete(tabId);
+  dialogs.delete(tabId);
 }
 
 async function detach(tabId) {
@@ -1064,8 +1070,14 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
   // The rest is about the tab itself, not one of its frames.
   if (sessionId) return;
   // Only what the service needs to know about; everything else stays here.
-  if (method === 'Page.javascriptDialogOpening') post({ type: 'event', event: 'dialog', tabId, params });
-  if (method === 'Page.javascriptDialogClosed') post({ type: 'event', event: 'dialogClosed', tabId });
+  if (method === 'Page.javascriptDialogOpening') {
+    dialogs.add(tabId);
+    post({ type: 'event', event: 'dialog', tabId, params });
+  }
+  if (method === 'Page.javascriptDialogClosed') {
+    dialogs.delete(tabId);
+    post({ type: 'event', event: 'dialogClosed', tabId });
+  }
   // The Browser panel's picture. Chrome sends the next one once the service
   // acks this one, so a slow panel gets fewer frames, not a queue.
   if (method === 'Page.screencastFrame' && casting.has(tabId)) post({ type: 'event', event: 'frame', tabId, params: { data: params.data, sessionId: params.sessionId } });

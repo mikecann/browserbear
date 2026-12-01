@@ -3209,10 +3209,19 @@ const commands = {
   },
 
   async dialog({ tab, action, text }) {
-    await cdp(tab, 'Page.handleJavaScriptDialog', { accept: action !== 'dismiss', promptText: text });
+    // Answered in Chrome after the extension's idle detach, which tells the
+    // service nothing: it thought the dialog was still open, so every snap
+    // was the dialog line and this failed before forgetting it.
+    const gone = await cdp(tab, 'Page.handleJavaScriptDialog', { accept: action !== 'dismiss', promptText: text }).then(
+      () => false,
+      (e) => {
+        if (/No dialog is showing/i.test(e.message)) return true;
+        throw e;
+      },
+    );
     state(tab).dialog = null;
     await settle();
-    return snapshot(tab);
+    return `${gone ? `(the dialog had already gone from tab ${tab}: answered in Chrome, or by the page, so nothing was ${action === 'dismiss' ? 'dismissed' : 'accepted'})\n` : ''}${await snapshot(tab)}`;
   },
 
   async show({ tab }) {

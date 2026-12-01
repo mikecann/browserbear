@@ -89,3 +89,33 @@ test('CLI -> service -> host -> fake extension and back', async (t) => {
   await assert.rejects(browserbear('click', '7', 'e42'), /unknown ref e42/);
   await assert.rejects(browserbear('tabs', '--profile', 'Personal'), /no connected profile matches "Personal"/);
 });
+
+// A JS confirm left for over 30 s while the agent asked the user: the
+// extension detached by itself, which tells the service nothing, and the
+// user then answered it in Chrome. The service still had it open, so every
+// snap was the dialog line, and `dialog` failed on Chrome's "No dialog is
+// showing" before it could forget it.
+test('a JS dialog that has already gone is forgotten, not stuck open for good', async (t) => {
+  const { browserbear, fromExtension } = await startBear(t, ({ op, args }) => {
+    if (op === 'tabs') return [{ tabId: 8, url: 'https://shop.example/cart', title: 'Cart', active: true, agent: true, bear: true }];
+    if (op === 'mark') return true;
+    if (op === 'cdp') {
+      if (args.method === 'Page.handleJavaScriptDialog') throw new Error('No dialog is showing');
+      if (args.method === 'Runtime.evaluate') return { result: { value: args.params.expression.includes('readyState') ? 'complete' : 'visible' } };
+      if (args.method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: '1', role: { value: 'button' }, name: { value: 'Remove' }, backendDOMNodeId: 5 }] };
+      if (args.method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (args.method === 'DOM.querySelectorAll') return { nodeIds: [] };
+      return {};
+    }
+    if (op === 'frames') return [];
+    throw new Error(`unexpected op ${op}`);
+  });
+  fromExtension({ type: 'event', event: 'dialog', tabId: 8, params: { type: 'confirm', message: 'Remove everything?' } });
+  for (let i = 0; i < 40 && !(await browserbear('snap', '8')).includes('is open'); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(await browserbear('snap', '8'), /\[js confirm "Remove everything\?" is open/);
+
+  const answered = await browserbear('dialog', '8', 'accept');
+  assert.match(answered, /the dialog had already gone/);
+  assert.match(answered, /e1 button "Remove"/);
+  assert.doesNotMatch(await browserbear('snap', '8', '--full'), /is open/);
+});
