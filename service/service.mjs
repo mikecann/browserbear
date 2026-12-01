@@ -3579,6 +3579,10 @@ const filledTabs = new Map((() => {
   }
 })()); // tabId -> { loaderId, nodes: Set<backendNodeId> }
 const saveFilled = () => {
+  // The user deleting the file is the way out that eval's error gives, so the
+  // first write after that (a fill or snap too, not just eval) starts afresh
+  // from what this service knows (Gemini's review, 1 Dec 2026).
+  if (fillUnknown && !fs.existsSync(FILLED)) fillUnknown = false;
   const tmp = `${FILLED}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify([...filledTabs].map(([tab, f]) => [tab, { loaderId: f.loaderId, nodes: [...f.nodes] }])), { mode: 0o600 });
@@ -3750,7 +3754,7 @@ async function onClientMessage(conn, msg) {
       if (!readsBack) return;
       // The user deleting the file is the way out the error below gives, so
       // it has to work without a restart: write what this service knows back.
-      if (fillUnknown && !fs.existsSync(FILLED)) fillUnknown = !saveFilled();
+      if (fillUnknown && !fs.existsSync(FILLED)) saveFilled();
       if (fillUnknown) throw new Error(`${msg.cmd} is off: BrowserBear lost track of which pages 1Password fill typed on (${FILLED} couldn't be read or saved), so nothing is read back from any tab. Once the signed-in tabs have moved on, the user can delete that file`);
       if (fillingTabs.has(args.tab) || (await stillFilled(args.tab))) throw new Error(`${msg.cmd} is off in tab ${args.tab} until it leaves the page fill signed in on, so what was filled can't be read back. snap, click and key still work`);
     };
