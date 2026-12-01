@@ -3,6 +3,7 @@
 //  - Everything on the local socket: one JSON object per line.
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 export const HOME = process.env.BROWSERBEAR_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'BrowserBear');
 export const SOCKET = path.join(HOME, 'browserbear.sock');
@@ -31,16 +32,32 @@ export function nativeReader(onMessage) {
   };
 }
 
+// Sockets hand over bytes in pieces that can end inside a character, so they're
+// decoded across pieces: decoding each on its own turned "—" and "🐻" in a page
+// that came in more than 8 KB at a time into "���". A line that isn't JSON is
+// skipped: thrown from a socket's data handler it took the whole service, and
+// every agent's commands, down with it.
 export function lineReader(onMessage) {
-  let pending = '';
+  const decoder = new StringDecoder('utf8');
+  let parts = []; // the line so far, joined once it ends, so a long one isn't rescanned per piece
   return (chunk) => {
-    pending += chunk.toString('utf8');
+    let text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let nl;
-    while ((nl = pending.indexOf('\n')) >= 0) {
-      const line = pending.slice(0, nl);
-      pending = pending.slice(nl + 1);
-      if (line.trim()) onMessage(JSON.parse(line));
+    while ((nl = text.indexOf('\n')) >= 0) {
+      parts.push(text.slice(0, nl));
+      const line = parts.join('');
+      parts = [];
+      text = text.slice(nl + 1);
+      if (!line.trim()) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      onMessage(msg);
     }
+    if (text) parts.push(text);
   };
 }
 
