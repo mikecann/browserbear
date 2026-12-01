@@ -57,3 +57,19 @@ test("ids from Chrome's last run are dropped when it starts again", { skip: !CFT
   assert.deepEqual(await inWorker("chrome.storage.session.get('bearWindow')"), {});
   assert.equal((await inWorker("chrome.storage.local.get('kept')")).kept.bearWindow, undefined);
 });
+
+// A reload empties session storage, and the hello after it re-sends every
+// claimed tab's mark at once. Each mark that found no store loaded its own and
+// saved it whole, so only the last tab's was kept: the others' pills were in
+// screenshots and weren't drawn again after the page moved on.
+test('marks for several tabs at once after a reload are all kept', { skip: !CFT && 'no Chrome for Testing' }, async (t) => {
+  const inWorker = await extensionInChrome(t);
+  const a = await inWorker("ops.open({ url: 'about:blank#a' }).then((t) => t.tabId)");
+  const b = await inWorker("ops.open({ url: 'about:blank#b' }).then((t) => t.tabId)");
+  // What a reload leaves: an empty session, and a worker that hasn't read it.
+  await inWorker('chrome.storage.session.clear().then(() => { marks = null; })');
+  const mark = JSON.stringify({ name: 'agent', url: null, state: 'yours', action: 'over to you', stop: false });
+  await inWorker(`Promise.all([ops.mark({ tabId: ${a}, mark: ${mark} }), ops.mark({ tabId: ${b}, mark: ${mark} })])`);
+  const kept = await inWorker("chrome.storage.session.get('marks').then((s) => Object.keys(s.marks || {}).map(Number))");
+  assert.deepEqual(kept.sort((x, y) => x - y), [a, b].sort((x, y) => x - y));
+});

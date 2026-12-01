@@ -506,9 +506,20 @@ function toBase64(bytes) {
 const MARK_PREFIX = /^🐻 [^·]{1,40} · /;
 const DOTS = { working: '#22c55e', yours: '#f59e0b', idle: '#9ca3af' };
 
+// The promise of the store, so marks for several tabs at once share it. Each
+// that found none loaded one of its own and saved it whole, so the last kept
+// only its tab's: after a reload empties session storage, a hello re-sends
+// every tab's mark together, and the others lost theirs (the sweep of 1 Dec
+// 2026). A read that fails is tried again next time.
 let marks = null;
-async function markStore() {
-  marks ||= (await chrome.storage.session.get('marks')).marks || {};
+function markStore() {
+  marks ||= chrome.storage.session.get('marks').then(
+    (s) => s.marks || {},
+    (e) => {
+      marks = null;
+      throw e;
+    },
+  );
   return marks;
 }
 
