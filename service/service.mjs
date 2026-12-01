@@ -2961,7 +2961,10 @@ const commands = {
     if (!profile) {
       for (const id of handed) {
         const was = tabOwner.get(id) ?? seen.tabs.get(id)?.instance;
-        if (!listed.has(id) && (!was || list.some((p) => p.instance === was))) setHanded(id, false);
+        // Nor while a profile may be coming back: a popup an agent's page opened
+        // is handed over without being in seen (Gemini's review, 1 Dec 2026).
+        const settling = Date.now() - STARTED_AT < RECONNECT_MS || [...seen.drops.values()].some((at) => Date.now() - at < RECONNECT_MS);
+        if (!listed.has(id) && (was ? list.some((p) => p.instance === was) : !settling)) setHanded(id, false);
       }
     }
     return out.join('\n');
