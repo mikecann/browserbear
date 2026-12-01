@@ -103,11 +103,9 @@ test('type gets the text in, or says it did not', { skip: !fs.existsSync(CHROME)
   assert.equal(await value('agree.checked'), false);
   await assert.rejects(type('Go', 'a b', '--submit'), /e\d+ is a submit input, not a text field/);
   assert.equal(await value('window.submits'), 0);
-  // Focus on a button, or on nothing: the text went nowhere, type said it had
-  // worked, and --submit pressed Enter on the button.
+  // Focus on a button: the text went nowhere, type said it had worked, and
+  // --submit pressed Enter on the button.
   await value('document.querySelector("button").focus()');
   await assert.rejects(browserbear('type', '1', '-', 'x', '--submit'), /focus is on a button, so nothing was typed or submitted/);
-  await value('document.activeElement.blur()');
-  await assert.rejects(browserbear('type', '1', '-', 'x', '--submit'), /focus is on the page itself/);
   assert.equal(await value('window.submits'), 0);
 });

@@ -2129,22 +2129,22 @@ async function focusedDocument(tabId) {
 // What type won't put text into, said as what it is ("a checkbox input"), or
 // null. focused false: the ref itself, before it's focused or clicked. focused
 // true: unless the ref is a field itself, whatever has focus, through shadow
-// roots and frames. With focus on a button or nothing, the text went nowhere,
-// type said it had worked, and --submit pressed Enter on the button (sweep,
-// 1 Dec 2026). A field in a closed shadow root shows only as its host, which
-// isn't one of these, so it still gets the text (insertText reaches it).
+// roots and frames. With focus on a button, the text went nowhere, type said
+// it had worked, and --submit pressed Enter on the button (sweep, 1 Dec 2026).
+// A field in a closed shadow root shows only as its host, which isn't one of
+// these, so it still gets the text (insertText reaches it). A select and the
+// page itself aren't refused: typed keys pick a select's option by its first
+// letters, and some pages take keys typed at the page into their own box.
 const NOT_A_FIELD = `function (focused) {${EDITABLE}
   let e = this;
   if (focused) {
     if (editable(e)) return null;
     e = document.activeElement;
     while (e?.shadowRoot?.activeElement || e?.contentDocument?.activeElement) e = e.shadowRoot?.activeElement || e.contentDocument.activeElement;
-    if (editable(e)) return null;
-    if (!e || e === e.ownerDocument.body || e === e.ownerDocument.documentElement) return 'the page itself';
+    if (!e || editable(e)) return null;
   }
   if (e.tagName === 'INPUT' && !editable(e)) return 'a ' + e.type + ' input';
   if (e.tagName === 'BUTTON') return 'a button';
-  if (e.tagName === 'SELECT') return 'a drop-down list (a select)';
   return null;
 }`;
 async function notAField(tabId, node, focused) {
