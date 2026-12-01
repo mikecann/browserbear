@@ -2,6 +2,7 @@
 // from op and goes into the page; the agent only hears which login and fields.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { startBear, root } from './harness.mjs';
 import { allowedFor, loginMatches, pickLogin, sameSite } from '../service/onepassword.mjs';
@@ -111,4 +112,22 @@ test('fill stops if the tab went to another site while 1Password was asking', as
 test("fill won't sign in in the user's own profiles", async (t) => {
   const { browserbear } = await startBear(t, ({ op }) => (op === 'tabs' ? [{ tabId: 7, url: 'https://example.com/', title: 'X', active: true, agent: true, bear: true }] : {}), { BROWSERBEAR_OP: OP });
   await assert.rejects(browserbear('fill', '7'), (e) => (assert.match(e.stderr, /fill only signs in in the agent's own Chrome/), true));
+});
+
+test("reads come back once the unreadable filled-tabs file is deleted, as the error says", async (t) => {
+  const page = fakePage();
+  const { browserbear, home } = await startBear(t, page.onOp, { BROWSERBEAR_OP: OP }, { instance: 'agent-chrome' });
+  const fails = (p, re) => assert.rejects(p, (e) => (assert.match(e.stderr, re), true));
+  // A service that starts up with the file unreadable can't tell which pages fill typed on.
+  fs.writeFileSync(path.join(home, 'filled-tabs.json'), '{ not json');
+  const { pid } = JSON.parse(await browserbear('status'));
+  process.kill(pid);
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    const now = await browserbear('status').then(JSON.parse, () => ({}));
+    if (now.pid && now.pid !== pid && (await browserbear('profiles').catch(() => '')).includes('●')) break;
+  }
+  await fails(browserbear('eval', '7', 'document.title'), /eval is off: BrowserBear lost track .* the user can delete that file/s);
+  fs.rmSync(path.join(home, 'filled-tabs.json'));
+  await browserbear('eval', '7', 'document.title');
 });
