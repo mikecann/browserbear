@@ -17,6 +17,8 @@ const PAGE = `<!doctype html><title>Order</title>
 <label>plain <input id="plain" value="x"></label>
 <label>box1 <input id="box1"></label>
 <label>box2 <input id="box2"></label>
+<label>agree <input type="checkbox" id="agree"></label>
+<input type="submit" id="go" value="Go">
 <button>Send</button>
 </form>
 <script>
@@ -94,4 +96,18 @@ test('type gets the text in, or says it did not', { skip: !fs.existsSync(CHROME)
   await browserbear('type', '1', '-', '7');
   assert.equal(await value('box1.value'), '7');
   assert.equal(await value('box2.value'), '');
+
+  // Not a text field: refused before it's focused or clicked. The key fallback
+  // used to click it, ticking the box or submitting the form (sweep, 1 Dec 2026).
+  await assert.rejects(type('agree', 'yes'), /e\d+ is a checkbox input, not a text field, so nothing was typed or submitted/);
+  assert.equal(await value('agree.checked'), false);
+  await assert.rejects(type('Go', 'a b', '--submit'), /e\d+ is a submit input, not a text field/);
+  assert.equal(await value('window.submits'), 0);
+  // Focus on a button, or on nothing: the text went nowhere, type said it had
+  // worked, and --submit pressed Enter on the button.
+  await value('document.querySelector("button").focus()');
+  await assert.rejects(browserbear('type', '1', '-', 'x', '--submit'), /focus is on a button, so nothing was typed or submitted/);
+  await value('document.activeElement.blur()');
+  await assert.rejects(browserbear('type', '1', '-', 'x', '--submit'), /focus is on the page itself/);
+  assert.equal(await value('window.submits'), 0);
 });

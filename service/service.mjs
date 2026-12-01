@@ -2072,10 +2072,15 @@ async function typeKeys(tabId, text, stay = null) {
   }
 }
 
+// Inputs that hold no text, which type's key fallback clicked: a submit
+// button sent its form, a checkbox got ticked, and then type said nothing was
+// submitted (sweep, 1 Dec 2026).
+const EDITABLE = `
+  const editable = (e) => e && ((e.tagName === 'INPUT' && !/^(checkbox|radio|submit|button|reset|file|image|range|color|hidden)$/.test(e.type)) || e.tagName === 'TEXTAREA' || e.isContentEditable);`;
+
 // The field type and --replace mean: the ref if it's editable, otherwise whatever
 // has focus (a ref on a wrapper, or no ref), through shadow roots and iframes.
-const FIELD = `
-  const editable = (e) => e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.isContentEditable);
+const FIELD = `${EDITABLE}
   let field = editable(this) ? this : document.activeElement;
   while (!editable(this) && (field?.shadowRoot?.activeElement || field?.contentDocument?.activeElement)) field = field.shadowRoot?.activeElement || field.contentDocument.activeElement;
   if (!editable(field)) return null;
@@ -2100,6 +2105,33 @@ async function focusedDocument(tabId) {
     if (id) return (await evalIn(tabId, id, docs.get(id), 'document.documentElement', { timeoutMs: CDP_WAIT_MS, byValue: false })).result;
   }
   return (await cdp(tabId, 'Runtime.evaluate', { expression: 'document.documentElement' })).result;
+}
+
+// What type won't put text into, said as what it is ("a checkbox input"), or
+// null. focused false: the ref itself, before it's focused or clicked. focused
+// true: unless the ref is a field itself, whatever has focus, through shadow
+// roots and frames. With focus on a button or nothing, the text went nowhere,
+// type said it had worked, and --submit pressed Enter on the button (sweep,
+// 1 Dec 2026). A field in a closed shadow root shows only as its host, which
+// isn't one of these, so it still gets the text (insertText reaches it).
+const NOT_A_FIELD = `function (focused) {${EDITABLE}
+  let e = this;
+  if (focused) {
+    if (editable(e)) return null;
+    e = document.activeElement;
+    while (e?.shadowRoot?.activeElement || e?.contentDocument?.activeElement) e = e.shadowRoot?.activeElement || e.contentDocument.activeElement;
+    if (editable(e)) return null;
+    if (!e || e === e.ownerDocument.body || e === e.ownerDocument.documentElement) return 'the page itself';
+  }
+  if (e.tagName === 'INPUT' && !editable(e)) return 'a ' + e.type + ' input';
+  if (e.tagName === 'BUTTON') return 'a button';
+  if (e.tagName === 'SELECT') return 'a drop-down list (a select)';
+  return null;
+}`;
+async function notAField(tabId, node, focused) {
+  const target = node ? (await cdp(tabId, 'DOM.resolveNode', { backendNodeId: node })).object : await focusedDocument(tabId);
+  const { result } = await cdp(tabId, 'Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: NOT_A_FIELD, arguments: [{ value: focused }], returnByValue: true });
+  return result?.value ?? null;
 }
 
 async function onField(tabId, node, body) {
@@ -3039,11 +3071,19 @@ const commands = {
 
   type: ({ tab, ref, text, submit, replace }) =>
     orClosed(tab, async (sending) => {
+      const refuse = (what) =>
+        new Error(`type didn't work on tab ${tab}: ${what}, so nothing was typed or submitted. ${ref ? 'snap to find the field you meant' : 'Click the field first, or type into it by its ref; snap to see'}`);
       if (ref) {
         const node = await nodeFor(tab, ref);
+        // Before it's focused or clicked (see NOT_A_FIELD). A look that fails
+        // says nothing either way, so typing goes on as it did.
+        const is = await notAField(tab, node, false).catch(unlessCutOff);
+        if (is) throw refuse(`${ref} is ${is}, not a text field`);
         await cdp(tab, 'DOM.focus', { backendNodeId: node }).catch(() => clickNode(tab, node));
       }
       const node = ref ? await nodeFor(tab, ref) : null;
+      const focus = await notAField(tab, node, true).catch(unlessCutOff);
+      if (focus) throw refuse(`${ref ? `${ref} isn't a text field, and focus` : 'focus'} is on ${focus}`);
       // Separators are on the page between the boxes, not in them. Before --replace
       // too: its check that the field holds exactly the text can't pass on one box.
       const chars = text.includes('\n') ? [] : [...text.replace(/[\s-]/g, '')];

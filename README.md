@@ -84,6 +84,9 @@ browserbear CLI (or Threadbear)
   an error, before any `--submit`. An empty field whose page changed the inserted text
   (eToro's SWIFT box put its own "AU" in front) is cleared and gets real keys instead. With `-`, it won't fall back to keys once focus has
   left the field. A rich editor's text is printed, since the snapshot doesn't show it.
+  A ref that's a checkbox, button or other input with no text, or a select, is refused
+  before it's focused or clicked, and so is focus on one of those or on no field at all,
+  before any `--submit`.
 - `type --replace` puts the text in over a selection as one edit, since a controlled
   field can restore its old value the moment it's emptied. It then reads the field back
   and fails, before any `--submit`, unless it holds that text, give or take spaces,
