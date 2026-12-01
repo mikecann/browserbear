@@ -257,6 +257,33 @@ test('--wait: Done on the bar finishes it, for a page that never changes', async
   assert.match(out, /they clicked Done/);
 });
 
+// An agent looking at the tab while the user's on it (they wrote in to say
+// they're stuck) took Done off the bar for the rest of the wait.
+test('--wait: a command on the handed tab leaves Done on the bar', async (t) => {
+  const { world, run, until, browserbear, fromExtension } = await waitingBear(t, 'https://a.com/approve');
+  const wait = run('--timeout', '15');
+  await until(() => world.marks.at(-1)?.finish === true);
+  // The fake has no debugger, so the snap itself fails, after it's marked the tab.
+  await browserbear('snap', '8').catch(() => {});
+  await until(() => world.marks.at(-1)?.finish !== true);
+  await until(() => world.marks.at(-1)?.finish === true);
+  fromExtension({ type: 'event', event: 'mark', action: 'done', tabId: 8 });
+  const { code, out } = await wait.done;
+  assert.equal(code, 0, out);
+  assert.match(out, /they clicked Done/);
+});
+
+test('--wait: Done clicked just before a command on the tab still counts', async (t) => {
+  const { world, run, until, browserbear, fromExtension } = await waitingBear(t, 'https://a.com/approve');
+  const wait = run('--timeout', '10');
+  await until(() => world.marks.at(-1)?.finish === true);
+  fromExtension({ type: 'event', event: 'mark', action: 'done', tabId: 8 });
+  await browserbear('snap', '8').catch(() => {});
+  const { code, out } = await wait.done;
+  assert.equal(code, 0, out);
+  assert.match(out, /they clicked Done/);
+});
+
 test('--wait: closing the tab exits 2 and says so', async (t) => {
   const { world, run, until } = await waitingBear(t, PWD);
   const wait = run();

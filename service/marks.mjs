@@ -156,10 +156,12 @@ export function createMarks({ send, log, tickMs = TICK_MS }) {
 
   return {
     get(tabId) { const c = claims.get(tabId); return c ? markFor(c) : null; },
-    // A command on the tab is starting (begin) or has finished (end).
+    // A command on the tab is starting (begin) or has finished (end). A Done
+    // already clicked stays clicked: an agent looking at a handed tab while
+    // its wait runs mustn't swallow it (handedOff and finished reset it).
     begin(tabId, thread, action) {
       const c = claim(tabId, thread);
-      Object.assign(c, { busy: c.busy + 1, at: Date.now(), action, yours: false, thanks: 0, doneClicked: false });
+      Object.assign(c, { busy: c.busy + 1, at: Date.now(), action, yours: false, thanks: 0 });
       soon(tabId);
     },
     end(tabId) {
@@ -178,11 +180,14 @@ export function createMarks({ send, log, tickMs = TICK_MS }) {
       soon(tabId);
     },
     // A `handoff --wait` is still watching this tab. Marks live in memory, so
-    // after a service restart this also puts the bar's claim back.
+    // after a service restart this also puts the bar's claim back. It's still
+    // the user's once an agent's command on it has finished: one that snapped
+    // it while they were stuck took Done off the bar for the rest of the wait.
     waiting(tabId, thread) {
       if (released.has(tabId)) return;
-      if (!claims.has(tabId)) Object.assign(claim(tabId, thread), { yours: true, at: Date.now() });
-      claims.get(tabId).waitSeen = Date.now();
+      const c = claims.get(tabId) ?? Object.assign(claim(tabId, thread), { at: Date.now() });
+      if (!c.busy) c.yours = true;
+      c.waitSeen = Date.now();
       soon(tabId);
     },
     // The pill's Done button. The wait hears on its next look.
