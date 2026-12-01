@@ -690,7 +690,7 @@ function connectService(delay = 0) {
 function otherHost() {
   const me = fileURLToPath(import.meta.url);
   // Node running this very file, not an editor that has it open.
-  const running = new RegExp(`^\\S*\\bnode\\s+${me.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  const running = new RegExp(`^(?:.*/)?node\\s+${me.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
   try {
     for (const row of execFileSync('/bin/ps', ['-axwwo', 'pid=,args=']).toString().split('\n')) {
       const [, pid, args] = /^\s*(\d+)\s+(.*)$/.exec(row) || [];

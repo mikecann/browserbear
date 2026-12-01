@@ -249,7 +249,7 @@ const AGENT_HOST = process.env.BROWSERBEAR_AGENT_HOST || path.join(path.dirname(
 // it. Then there's nothing to wait for, as there is on first use.
 function agentHostGone() {
   try {
-    const running = new RegExp(`^\\S*\\bnode\\s+${AGENT_HOST.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    const running = new RegExp(`^(?:.*/)?node\\s+${AGENT_HOST.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
     return !execFileSync('/bin/ps', ['-axwwo', 'args=']).toString().split('\n').some((args) => running.test(args.trim()));
   } catch {
     return false; // can't tell, so wait as before
