@@ -7,7 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { startBear } from './harness.mjs';
+import { spawn } from 'node:child_process';
+import { startBear, root } from './harness.mjs';
+import { encodeNative, nativeReader } from '../service/wire.mjs';
 
 async function setup(t, { agents = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-handoff-'));
@@ -170,6 +172,28 @@ test("a still of an agents'-browser tab while it's handed over", async t => {
 test("no still of a user's Chrome tab whose owner can't be told", async t => {
   const b = await setup(t);
   const instance = (await b.rpc('panelState')).tabs[0].profile;
+  await b.browserbear('agent-only', 'on');
+  assert.equal((await b.rpc('panelStill', { tab: 8, profile: instance })).data, null);
+  assert.equal(b.calls.screenshot, 0);
+});
+
+// Agent-only looks for a tab's owner in the agents' browser alone, whose ids
+// can be the same as one of Mike's tabs (Gemini's review).
+test("agent-only takes no still of a Chrome tab, even one whose id the agents' browser also has", async t => {
+  const b = await setup(t);
+  const instance = (await b.rpc('panelState')).tabs[0].profile;
+  // The agents' browser, as its own host, with a tab 8 of its own.
+  const host = spawn(process.execPath, [path.join(root, 'host', 'browserbear-host.mjs'), 'chrome-extension://y/'], { env: b.env });
+  t.after(() => host.kill());
+  host.stdout.on('data', nativeReader(msg => {
+    if (msg.type) return;
+    host.stdin.write(encodeNative({ id: msg.id, ok: true, result: msg.op === 'tabs' ? [{ ...b.tab }] : true }));
+  }));
+  host.stdin.write(encodeNative({ type: 'hello', instance: 'agent-chrome', email: null, name: 'agent', browser: 'Helium', version: 'test' }));
+  for (let i = 0; i < 100; i++) {
+    if (JSON.parse(await b.browserbear('status')).profiles.includes('agent')) break;
+    await new Promise(r => setTimeout(r, 20));
+  }
   await b.browserbear('agent-only', 'on');
   assert.equal((await b.rpc('panelStill', { tab: 8, profile: instance })).data, null);
   assert.equal(b.calls.screenshot, 0);

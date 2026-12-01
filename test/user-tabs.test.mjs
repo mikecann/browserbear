@@ -166,14 +166,20 @@ test('claim by an id two profiles share asks for the profile', async (t) => {
     ];
     return true;
   });
+  const twoOps = [];
   const other = addHost(t, env, { type: 'hello', instance: 'second', email: 'two@example.com', name: 'Two', version: 'test' }, ({ op }) => {
     if (op === 'tabs') return [{ tabId: 6, url: 'https://mail.example/', title: 'Mail', active: true, agent: false, bear: false }];
+    twoOps.push(op);
     return true;
   });
   for (let i = 0; i < 100 && !JSON.parse(await browserbear('status')).profiles.some((p) => /Two/.test(p)); i++) await new Promise((r) => setTimeout(r, 20));
   const out = await browserbear('claim', '6');
   assert.match(out, /several tabs match; pick one by id and --profile/);
   assert.doesNotMatch(out, /Issue 6/);
+  // By its words, the one News tab: the page looked at is that one, not
+  // the other profile's tab with the same id (Gemini's review).
+  await browserbear('claim', 'news').catch(() => {});
+  assert.deepEqual(twoOps, []);
   void other;
 });
 

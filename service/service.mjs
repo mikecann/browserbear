@@ -547,8 +547,11 @@ const marks = createMarks({
 // woke and the user then dragged into their window loses its emulation first
 // (Codex's review). One in the user's own window gets no still at all: handoff
 // --wait clears `handed` when they finish, but a tab they kept is still theirs.
+// Only asked about Chrome's tabs, and agent-only keeps out of those entirely
+// (its whose() only looks in the agents' browser, whose ids can match one).
 const panel = createPanel({ home: HOME, profiles: () => [...profiles.values()], call, mark: tabId => marks.get(tabId), handed: tabId => handed.has(tabId),
   beforeStill: async (tabId) => {
+    if (agentOnlyOn()) return false;
     const owner = await whose(tabId);
     await unlessAgents(tabId, owner);
     return owner.who !== 'handed' && owner.who !== 'user';
@@ -3020,6 +3023,8 @@ const commands = {
     if (hits.length > 1) {
       return `several tabs match; pick one by id${byId.length ? ' and --profile (two profiles have a tab with that id)' : ''}:\n${hits.map(({ p, t }) => `  ${t.tabId} [${describe(p)}] ${redact(t.title).slice(0, 60)} <${redact(t.url).slice(0, 100)}>`).join('\n')}`;
     }
+    // Another profile's tab with the same id was seen after it.
+    remember(hits[0].p.instance, hits[0].t);
     claimed.add(hits[0].t.tabId);
     // Before the snapshot, which stops short at a JS dialog: a tab an agent
     // woke and the user then dragged out is theirs now (Codex's review).
