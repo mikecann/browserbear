@@ -3794,9 +3794,12 @@ async function onClientMessage(conn, msg) {
 // would blink the amber "over to you" out, or race that look and win.
 async function clearStaleMarks(p) {
   const live = new Set((await call(p, 'tabs', {}, 5_000)).map((t) => t.tabId));
-  for (const [tabId, was] of seen.tabs) {
+  for (const [tabId, was] of [...seen.tabs]) {
+    if (profiles.get(p.instance) !== p) return; // reconnected again meanwhile
     if (was.instance !== p.instance || !live.has(tabId) || handed.has(tabId) || marks.get(tabId)) continue;
-    call(p, 'mark', { tabId, mark: null }, 5_000).catch(() => {}); // closed since, or the profile went again
+    // One at a time: an extension before 0.3.14 loses all but one of several
+    // marks changed at once (its markStore race).
+    await call(p, 'mark', { tabId, mark: null }, 5_000).catch(() => {}); // closed since, or the profile went again
   }
 }
 
