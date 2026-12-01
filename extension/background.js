@@ -239,15 +239,22 @@ const ops = {
   async open({ url }) {
     const viaBlank = /^(https?|file):/i.test(url);
     const first = viaBlank ? 'about:blank' : url;
-    const win = await bearWindow();
+    let win = await bearWindow();
     let tab;
+    // No await between seeing none being made and making it, or two opens at
+    // once would both make one.
+    if (!win && makingWindow) win = await makingWindow;
     if (win) {
       await ungroupAll(win.id);
       tab = await chrome.tabs.create({ url: first, active: true, windowId: win.id });
     } else {
-      const made = await chrome.windows.create({ url: first, focused: false, width: 1280, height: 900 });
-      await chrome.storage.session.set({ bearWindow: made.id });
-      tab = made.tabs[0];
+      makingWindow = chrome.windows.create({ url: first, focused: false, width: 1280, height: 900 }).then(async (made) => {
+        await chrome.storage.session.set({ bearWindow: made.id });
+        return made;
+      }).finally(() => {
+        makingWindow = null;
+      });
+      tab = (await makingWindow).tabs[0];
     }
     if (!viaBlank) return tabInfo(await waitForLoad(tab.id));
     // Blank's own load finishes first, so it isn't taken for the page's.
@@ -928,6 +935,12 @@ function drawMark(mark, icon) {
   p.glow.style.boxShadow = mark.state === 'idle' ? 'none' : `inset 0 0 0 3px ${colour}, inset 0 0 24px ${colour}55`;
   m.enforce(false);
 }
+
+// BrowserBear's window while open is making it. Two opens at once with none
+// (an agent's parallel commands, two threads starting together) made two, and
+// the tab in the one that wasn't kept counted as the user's, so the agent's
+// first click there was refused (the sweep of 1 Dec 2026).
+let makingWindow = null;
 
 async function bearWindow() {
   const { bearWindow: id } = await chrome.storage.session.get('bearWindow');

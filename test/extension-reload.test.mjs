@@ -73,3 +73,17 @@ test('marks for several tabs at once after a reload are all kept', { skip: !CFT 
   const kept = await inWorker("chrome.storage.session.get('marks').then((s) => Object.keys(s.marks || {}).map(Number))");
   assert.deepEqual(kept.sort((x, y) => x - y), [a, b].sort((x, y) => x - y));
 });
+
+// Two opens at once with no BrowserBear window (an agent's parallel commands,
+// two threads starting together) made a window each, and the tab in the one
+// that wasn't kept counted as the user's.
+test('two opens at once with no BrowserBear window make one', { skip: !CFT && 'no Chrome for Testing' }, async (t) => {
+  const inWorker = await extensionInChrome(t);
+  const [a, b] = await inWorker("Promise.all([ops.open({ url: 'about:blank#a' }), ops.open({ url: 'about:blank#b' })])");
+  assert.equal(a.windowId, b.windowId);
+  const tabs = await inWorker('ops.tabs()');
+  for (const id of [a.tabId, b.tabId]) {
+    const tab = tabs.find((x) => x.tabId === id);
+    assert.deepEqual({ agent: tab.agent, bear: tab.bear }, { agent: true, bear: true }, `tab ${id}`);
+  }
+});
