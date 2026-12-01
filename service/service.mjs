@@ -2147,6 +2147,10 @@ const NOT_A_FIELD = `function (focused) {${EDITABLE}
   }
   if (e.tagName === 'INPUT' && !editable(e)) return 'a ' + e.type + ' input';
   if (e.tagName === 'BUTTON') return 'a button';
+  // Not real buttons, but the same to Enter and a click (Gemini's review).
+  if (!editable(e) && e.matches('a[href], [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=tab]')) return 'a ' + (e.getAttribute('role') || 'link');
+  // A label stands for its control: focusing one that can't be clicks it instead.
+  if (e.tagName === 'LABEL' && e.control && !editable(e.control)) return 'the label of a ' + (e.control.tagName === 'INPUT' ? e.control.type + ' input' : e.control.tagName.toLowerCase());
   return null;
 }`;
 async function notAField(tabId, node, focused) {
