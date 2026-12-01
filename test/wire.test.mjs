@@ -30,7 +30,7 @@ test('several lines in one read, and a line over several reads', () => {
 test('one line that is not JSON is skipped, not thrown out of the socket handler', () => {
   const got = [];
   const read = lineReader((m) => got.push(m));
-  assert.doesNotThrow(() => read(Buffer.from('not json\n' + line({ ok: true }))));
+  assert.doesNotThrow(() => read(Buffer.from('not json\nnull\n42\n' + line({ ok: true }))));
   assert.deepEqual(got, [{ ok: true }]);
 });
 

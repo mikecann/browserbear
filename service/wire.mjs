@@ -55,7 +55,8 @@ export function lineReader(onMessage) {
       } catch {
         continue;
       }
-      onMessage(msg);
+      // A message is an object: a bare null or number would throw in the handler.
+      if (msg && typeof msg === 'object') onMessage(msg);
     }
     if (text) parts.push(text);
   };
