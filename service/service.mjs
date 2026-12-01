@@ -1078,13 +1078,26 @@ const KEY_FORMATS = [
   /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}/g, // GitHub
   /(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}/g, // Slack
   /(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])/g, // AWS
+  // More with prefixes ordinary text doesn't have (J10 sweep, 1 Dec 2026).
+  // Not JWTs or bare hex: those would blank too much that isn't a key.
+  /GOCSPX-[A-Za-z0-9_-]{24,}/g, // Google OAuth client secret
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/g, // GitLab
+  /(?<![A-Za-z0-9])hf_[A-Za-z]{30,}/g, // Hugging Face
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}/g, // npm
+  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{30,}/g, // SendGrid
+  /(?<![A-Za-z0-9])(?:xapp|xoxe(?:\.xox[bp])?)-[A-Za-z0-9-]{10,}/g, // Slack app and config tokens
+  /(?<![A-Za-z0-9])(?:gsk_[A-Za-z0-9]{40,}|r8_[A-Za-z0-9]{30,}|dop_v1_[a-f0-9]{64})/g, // Groq, Replicate, DigitalOcean
+  /(?<![A-Za-z0-9])(?:whsec_[A-Za-z0-9+/=]{24,}|shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}|lin_api_[A-Za-z0-9]{30,})/g, // Stripe webhooks, Shopify, Linear
+  /(?<![A-Za-z0-9])(?:sntr(?:ys|yu)_[A-Za-z0-9+/=_-]{30,}|pypi-AgE[A-Za-z0-9_-]{40,})/g, // Sentry, PyPI
+  /(?<![A-Za-z0-9-])(?:prod|dev|preview|project):[a-z0-9-]+(?::[a-z0-9-]+)?\|[A-Za-z0-9+/=_-]{30,}/g, // Convex deploy key
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, // PEM
 ];
 // The start of one, cut short where a long name is clipped with "…".
-const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposr]-)|(?<![A-Z0-9])AKIA)[A-Za-z0-9._-]{4,}(?=…)/g;
+const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposr]-)|(?<![A-Z0-9])AKIA|GOCSPX-|(?<![A-Za-z0-9])(?:glpat-|whsec_|sntr(?:ys|yu)_|lin_api_|dop_v1_|shpat_))[A-Za-z0-9._-]{4,}(?=…)/g;
 const redactText = (text) =>
   // Clipped ones first: a long key cut short can still look whole, and its
   // "end" would be from the middle (Codex's review).
-  KEY_FORMATS.reduce((t, re) => t.replace(re, (k) => `[a key ending ${k.slice(-4)}; browserbear secret saves it to a file]`), text.replace(KEY_CLIPPED, '[part of a key]'));
+  KEY_FORMATS.reduce((t, re) => t.replace(re, (k) => (k.startsWith('-----') ? '[a private key]' : `[a key ending ${k.slice(-4)}; browserbear secret saves it to a file]`)), text.replace(KEY_CLIPPED, '[part of a key]'));
 // Strings anywhere in a reply: eval of an object, a raw cdp result (Codex's review).
 const redact = (v, depth = 0) => {
   if (typeof v === 'string') return redactText(v);
