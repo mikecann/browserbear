@@ -43,7 +43,15 @@ else console.log('');
     conn.on('error', reject);
   });
   const profile = agents ? 'agent-chrome' : 'me@example.com';
-  if (agents) bear.fromExtension({ type: 'hello', instance: 'agent-chrome', email: null, name: 'agent', browser: 'Helium', version: 'test' });
+  if (agents) {
+    bear.fromExtension({ type: 'hello', instance: 'agent-chrome', email: null, name: 'agent', browser: 'Helium', version: 'test' });
+    // The hello goes down the native pipe; under load the open below could beat it
+    // and look for a profile called agent-chrome that hasn't said hello yet.
+    for (let i = 0; i < 100; i++) {
+      if (JSON.parse(await bear.browserbear('status')).profiles.includes('agent')) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+  }
   // This fake opens the page but has no snapshot, which is all open complains of.
   await assert.rejects(rpc('open', { url: 'https://example.com/check', profile }), /couldn't look at it yet/);
   return { ...bear, rpc, tab, calls, profile, requests: () => fs.existsSync(requests) ? fs.readFileSync(requests, 'utf8').trim().split('\n').map(JSON.parse) : [] };
