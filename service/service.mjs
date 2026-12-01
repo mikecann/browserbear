@@ -545,9 +545,14 @@ const marks = createMarks({
 
 // beforeStill: the panel's stills keep the debugger on a tab, so one an agent
 // woke and the user then dragged into their window loses its emulation first
-// (Codex's review).
+// (Codex's review). One in the user's own window gets no still at all: handoff
+// --wait clears `handed` when they finish, but a tab they kept is still theirs.
 const panel = createPanel({ home: HOME, profiles: () => [...profiles.values()], call, mark: tabId => marks.get(tabId), handed: tabId => handed.has(tabId),
-  beforeStill: async (tabId) => unlessAgents(tabId, await whose(tabId)) });
+  beforeStill: async (tabId) => {
+    const owner = await whose(tabId);
+    await unlessAgents(tabId, owner);
+    return owner.who !== 'handed' && owner.who !== 'user';
+  } });
 
 // What the pill in an agent's tab says it's doing, per command.
 const USES = {
@@ -2997,13 +3002,17 @@ const commands = {
   // Or by its id, to take on a tab the user asked an agent to work in.
   async claim({ match, profile, thread }) {
     const list = profile ? [await findProfile(profile)] : [...profiles.values()];
-    const hits = [];
+    let hits = [];
     for (const p of list) {
       for (const t of await call(p, 'tabs')) {
         remember(p.instance, t);
         if (String(t.tabId) === match.trim() || `${t.url} ${t.title}`.toLowerCase().includes(match.toLowerCase())) hits.push({ p, t });
       }
     }
+    // An id is that tab, not every tab with those digits in its address or
+    // title, or `claim <id>` (which the refusals suggest) could never pick one.
+    const byId = hits.filter(({ t }) => String(t.tabId) === match.trim());
+    if (byId.length === 1) hits = byId;
     if (!hits.length) throw new Error(`no open tab matches "${match}"`);
     if (hits.length > 1) {
       return `several tabs match; pick one by id:\n${hits.map(({ p, t }) => `  ${t.tabId} [${describe(p)}] ${redact(t.title).slice(0, 60)} <${redact(t.url).slice(0, 100)}>`).join('\n')}`;

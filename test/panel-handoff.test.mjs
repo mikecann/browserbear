@@ -132,6 +132,22 @@ test("none of a tab handed to them after the service restarts either", async t =
   assert.equal(b.calls.screenshot, 0);
 });
 
+// handoff --wait clears the handed flag when the user finishes. A tab they
+// left in their own window is still theirs, so the panel mustn't put the
+// debugger (and Chrome's "started debugging" bar) back on it.
+test("none of a tab left in the user's window after a handoff wait finishes", async t => {
+  const b = await setup(t);
+  const instance = (await b.rpc('panelState')).tabs[0].profile;
+  b.tab.bear = false; // the handoff moved it into the user's own window
+  const waiting = b.browserbear('handoff', '8', '--wait', '--timeout', '20');
+  for (let i = 0; i < 100 && !b.calls.probe; i++) await new Promise(r => setTimeout(r, 20));
+  b.tab.url = 'https://example.com/finished';
+  b.tab.title = 'Finished';
+  assert.match(await waiting, /user has finished/);
+  assert.equal((await b.rpc('panelStill', { tab: 8, profile: instance })).data, null);
+  assert.equal(b.calls.screenshot, 0);
+});
+
 test('an older Threadbear panel is told to update', async t => {
   const b = await setup(t);
   await assert.rejects(b.rpc('panelAttach', { tab: 8 }), /older Threadbear/);

@@ -52,8 +52,9 @@ browserbear CLI (or Threadbear)
   clicked (Zoho's "Import/Upload HTML" card) take `--reveal "<its text>"`, which clicks
   that first, unless they're showing already, since a second click could shut them.
 - Everything that changes a page answers with that diff, so there's no separate look.
-- The extension detaches from a tab 30 s after its last command, so Chrome's "started
-  debugging this browser" bar doesn't hang around.
+- The extension detaches from a tab 30 s after its last command, unless a dialog in it
+  is still waiting for an answer, so Chrome's "started debugging this browser" bar
+  doesn't hang around.
 - All the page logic is in the service; the extension rarely needs to change. The
   service restarts itself within a couple of seconds of its code changing (once nothing
   is in flight), so there's nothing to kill after an edit. Refs don't survive that: snap
@@ -121,7 +122,7 @@ browserbear CLI (or Threadbear)
 profiles, with no extension (`agent/agent-host.mjs`, started when it's first asked for).
 It's [Helium](https://helium.computer) if it's installed, else Google Chrome
 (`BROWSERBEAR_AGENT_APP=/path/to/Some.app` picks another), with its own folder
-(`agent/helium-profile` in BrowserBear's folder; a Google Chrome left on its port is closed first) and a debugging port on this Mac only.
+(`agent/helium-profile` in BrowserBear's folder, or `agent/chrome-profile` for Google Chrome; a Google Chrome left on its port is closed first) and a debugging port on this Mac only.
 It stands in for the extension, so every command above works there.
 
 Each page gets a real window of its own, opened behind your windows without taking the
@@ -140,8 +141,8 @@ it still takes `--load-extension`. It updates itself. 1Password's app doesn't co
 it; `browserbear fill` signs in from 1Password without that.
 
 Not yet: frames from other origins in `probe`. Any program on this Mac can reach
-the debugging port, as it can reach BrowserBear's socket, so only sign this browser in to
-what you'd let your agents use.
+the debugging port, even one running as another user (BrowserBear's socket is open only
+to yours), so only sign this browser in to what you'd let your agents use.
 
 ## Threadbear's Browser panel
 
@@ -154,8 +155,11 @@ service's private Unix socket, and only the thread a page belongs to gets its st
 Stills of pages in the agents' browser are at most 3 s old while the panel asks. A page
 in one of your Chrome profiles is captured through the extension's debugger, which keeps
 Chrome's "started debugging" bar up, so its still is refreshed every 20 s at most, and
-never once it's been handed to you. The service tracks the pages threads use in
-`panel-tabs.json` (0600): profile, tab, thread and handoff count, no URLs or credentials.
+never while it's in your own window after a handoff. The service tracks the pages threads
+use in `panel-tabs.json` (0600): profile, tab, thread and handoff count, no URLs or
+credentials. So that a tab that has gone can be explained, the addresses (without the
+query) and titles of agents' tabs are kept for two days in `seen-tabs.json`, and the
+agents' browser lists its open pages in `agent/tabs.json`.
 Stills stay in memory.
 
 `browserbear handoff <tab>` on a page in the agents' browser also asks Threadbear to
@@ -165,14 +169,14 @@ browser has no pill in the page; the panel's Done button finishes `handoff --wai
 ## Install (for now)
 
 ```sh
-./scripts/install.sh     # native host for every profile, and `browserbear` on your PATH
+./scripts/install.sh     # native host for every profile, and `browserbear` in ~/.local/bin
 ```
 
-Then add the extension to each Chrome profile you want agents to use. Once the
-Chrome Web Store listing is live (it's in review), `./scripts/install.sh --store` makes
-Chrome offer it in every profile, and each one asks you once. Until then:
-`chrome://extensions`, turn on Developer mode, Load unpacked, pick this repo's `extension`
-folder. For uploads, open
+Then add the extension to each Chrome profile you want agents to use. The Chrome Web
+Store listing is live (unlisted): `./scripts/install.sh --store` makes Chrome offer it in
+every profile, and each one asks you once. The store build can be a few versions behind
+this repo, so to get fixes first, load it unpacked instead: `chrome://extensions`, turn
+on Developer mode, Load unpacked, pick this repo's `extension` folder. For uploads, open
 the extension's Details and turn on "Allow access to file URLs". The extension's id is
 fixed (`iljcldkflmlnmfhbllafbbfnchhoccok`) by the key in its manifest.
 
@@ -218,8 +222,8 @@ focus could mark your messages read; a command on one says so on stderr, and
 `show` brings it forward in its window.
 
 Your own tabs stay yours. An agent can look at one (`snap`, `read`, `shot`,
-`eval`, `show`) without it getting marked, but `click`, `type`, `key`, `goto`,
-`upload`, `dialog` and `cdp` refuse a tab no agent opened until it's lent with
+`eval`, `show`) without it getting marked, but `click`, `hover`, `type`, `key`, `goto`,
+`upload`, `dialog`, `fill` and `cdp` refuse a tab no agent opened until it's lent with
 `claim` (by address, title or id) or `--user-tab`. `close` refuses your tabs,
 and agent tabs that were handed to you, unless it's given `--user-tab`, since you
 may be halfway through something there. `tabs` marks yours `(the user's)`, and
@@ -290,7 +294,8 @@ A real click on a link that changes nothing but focus gets clicked again by
 script, since following a link twice is harmless. For anything else that ignores
 a real click, the agent is told about `--script`.
 
-`browserbear help` lists everything.
+`browserbear help` lists every command but `cdp` (a raw DevTools call, for working on
+BrowserBear itself).
 
 ## Tests
 
@@ -306,8 +311,8 @@ starts the real service, which the real CLI talks to. No Chrome needed.
 `browserbear secret <tab> <ref> --to <file>` takes an API key or token a page
 shows (a field's value or an element's text, iframes included, like AI Studio's
 in the Cloud console's frame) and writes it to a file only you can read, in a
-folder only you can open if it makes one. It prints the key's length and last 4
-characters, never the key, so it stays out of the agent's transcript; `--replace`
+folder only you can open if it makes one. It prints the key's length, and its last 4
+characters if it's 16 or longer, never the key, so it stays out of the agent's transcript; `--replace`
 writes a new key over the old file. Keys in common formats (Google's `AIza…` and `AQ.…`,
 `sk-…`, GitHub's `ghp_…`, Slack's `xox…`, Stripe's and AWS's) are blanked in
 everything else BrowserBear prints: snap, read, click diffs, eval and errors.
@@ -317,5 +322,4 @@ Screenshots still show them.
 
 - No approvals yet for posting, sending or buying; Threadbear will own those.
 - `secret` writes only to a file: not yet into Keychain or a Convex deployment's env.
-- Installing into every profile at once (unlisted Web Store listing plus an External
-  Extensions file) and a LaunchAgent for the service.
+- A LaunchAgent for the service. For now Chrome's native host and the CLI start it.

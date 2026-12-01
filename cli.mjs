@@ -31,7 +31,7 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
                                                 listing them, unless --nth picks one. Prints the ref it got.
                                                 --reveal <text>: click what has that text first, for options a
                                                 card or menu only shows once it's clicked (skipped if they show)
-                                                --script: no hovering; a hidden match (a collapsed side menu's
+                                                --script: no pointer; a hidden match (a collapsed side menu's
                                                 link) is clicked by script where it is, without showing it
   browserbear hover <tab> <ref> | --text <text> | --css <selector> [--nth n]
                                                 put the pointer over it, for menus and buttons that show on hover
@@ -56,11 +56,12 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
                                                 never ~/Downloads, which macOS keeps agents out of. --to moves it
                                                 somewhere of yours. Prints the path, size and type: a sign-in
                                                 page saved as text/html means the link needed more than the cookies
-  browserbear secret <tab> <ref> | --css <selector> | --text <text> --to <file> [--replace]
+  browserbear secret <tab> <ref> | --css <selector> | --text <text> [--nth n] --to <file> [--replace]
                                                 writes a key or token shown in the page (a field's value or an
                                                 element's text, in iframes too) to a file only you can read
                                                 (made in a 700 folder if it's new), and prints only its length
-                                                and last 4 characters, so it never goes through your output.
+                                                (and last 4 characters, for one of 16 or more), so it never goes
+                                                through your output.
                                                 --replace writes over a key file that's there. Keys in common
                                                 formats (AIza…, AQ.…, sk-…, ghp_…) are blanked in everything else
                                                 BrowserBear prints
@@ -80,8 +81,10 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
                                                 that isn't a sign-in, or they clicked Done in the panel or tab, or
                                                 moved it back to BrowserBear's window. For a page whose address
                                                 won't change, or a checkout with several steps, say what finished
-                                                looks like: --until-url (* is a wildcard), --until-text, or both,
-                                                which then must both be true (that address with that text on it).
+                                                looks like: --until-url, --until-text, or both, which then must
+                                                both be true (that address with that text on it). --until-url is
+                                                any part of the address; with a * in it, it's the whole address
+                                                (https:// optional), * matching anything.
                                                 Match the page they end on, not the one they start on: if it's
                                                 already true in the first few seconds, it stops with an error.
                                                 Exits 0 when finished, 1 if --until was already true at the start,
@@ -90,9 +93,10 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
   browserbear close <tab> [--user-tab]          only closes a tab an agent opened, unless --user-tab
   browserbear release <tab>                     take BrowserBear's marks off a tab and let go of it
 
-The user's own tabs (not opened by an agent, or handed to them) can be looked at with snap, read, shot
-and eval. click, hover, type, key, goto, upload and dialog need claim first, or --user-tab, and only when the
-user asked for work in that tab. close refuses them unless --user-tab, so only when they asked for it.
+The user's own tabs (ones no agent opened) can be looked at with snap, read, shot, eval, download and
+secret. click, hover, type, key, goto, upload and dialog need claim first, or --user-tab, and only when the
+user asked for work in that tab. A tab you handed to the user is still yours to carry on in. close refuses
+both unless --user-tab, so only when they asked for it.
   browserbear reload [--profile p]              reload the extension after changing it (all profiles by default)
   browserbear status
   browserbear fill <tab> [--item <title|id>] [--submit]
@@ -105,7 +109,10 @@ user asked for work in that tab. close refuses them unless --user-tab, so only w
 
 A profile is its whole Chrome name, email or folder, in any case: "Work", "you@company.com", "Default",
 "Profile 2". Part of a name doesn't count: you get the candidates back, and an error if two profiles share it.
-open and tabs print the profile they actually used. Names and folders need Chrome's profile list, which macOS can block; browserbear profiles shows what works.`;
+open and tabs print the profile they actually used. Folders need Chrome's profile list, which macOS can block;
+names also work from Chrome's Profiles menu. A profile that isn't connected is opened in Chrome for you.
+browserbear profiles shows what works. --profile agent is the agents' own browser (Helium, else Chrome), with
+its own sign-ins, started when first asked for; fill only works there.`;
 
 function parse(argv) {
   const flags = {};

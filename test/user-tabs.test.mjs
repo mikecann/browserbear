@@ -136,6 +136,26 @@ test("a tab an agent opened that has left BrowserBear's window says so when refu
   await browserbear('cdp', '20', 'Page.reload');
 });
 
+// The refusals say `browserbear claim <id>`, but an id also matched any tab
+// whose address or title had those digits in it (an issue number, an order),
+// and the answer was "several tabs match; pick one by id", every time.
+test('claim by id takes that tab even when another tab mentions the number', async (t) => {
+  const { browserbear } = await startBear(t, ({ op }) => {
+    if (op === 'tabs') {
+      return [
+        { tabId: 6, url: 'https://news.example/', title: 'News', active: true, agent: false, bear: false },
+        { tabId: 7, url: 'https://github.com/mike/repo/issues/6', title: 'Issue 6', active: false, agent: false, bear: false },
+      ];
+    }
+    if (op === 'cdp') return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' } }] };
+    return true;
+  });
+  assert.doesNotMatch(await browserbear('claim', '6'), /several tabs match/);
+  await browserbear('cdp', '6', 'Page.reload');
+  // Text still finds every tab it's in.
+  assert.match(await browserbear('claim', 'news'), /News|claimed|tab 6/);
+});
+
 // Another profile's host into the same service, as in tab-gone.test.mjs.
 function addHost(t, env, hello, onOp) {
   const host = spawn(process.execPath, [path.join(root, 'host', 'browserbear-host.mjs'), 'chrome-extension://y/'], { env });

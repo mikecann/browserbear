@@ -56,4 +56,4 @@ fi
 ln -sf "$root/cli.mjs" "$HOME/.local/bin/browserbear"
 chmod 755 "$root/cli.mjs"
 echo "Installed. Native host: $hosts/dev.browserbear.host.json"
-[ "${1:-}" = "--store" ] || echo "Add the extension to each profile: rerun with --store once the Web Store listing is live, or load $root/extension unpacked (chrome://extensions, Developer mode, Load unpacked)."
+[ "${1:-}" = "--store" ] || echo "Add the extension to each profile: rerun with --store to have Chrome offer the Web Store build, or load $root/extension unpacked for the newest (chrome://extensions, Developer mode, Load unpacked)."

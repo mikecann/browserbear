@@ -68,7 +68,9 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
   }
 
   async function takeStill(own, profile, width) {
-    await beforeStill(own.tabId).catch(() => {});
+    // false: the tab is in the user's own window now (handed to them, still or
+    // after a handoff --wait finished, or dragged there), so no debugger on it.
+    if ((await beforeStill(own.tabId).catch(() => {})) === false) throw new Error("the user's tab");
     if (profile.instance === AGENT) return call(profile, 'still', { tabId: own.tabId, width }, 10_000);
     const metrics = await call(profile, 'cdp', { tabId: own.tabId, method: 'Page.getLayoutMetrics', params: {} }, 5_000);
     const view = metrics.cssVisualViewport || metrics.visualViewport;
