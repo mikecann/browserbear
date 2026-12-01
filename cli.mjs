@@ -165,7 +165,8 @@ function argsFor(cmd, pos, flags) {
     case 'cdp':
       return { tab: a, method: b, params: rest[0] };
     case 'upload':
-      return { tab: a, ref: b, files: rest };
+      // Resolved here, from where the agent is: the service runs in BrowserBear's folder.
+      return { tab: a, ref: b, files: rest.map((f) => path.resolve(f)) };
     case 'download':
       return { tab: a, url: b, filename: rest[0] };
     case 'secret':
