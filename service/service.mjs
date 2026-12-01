@@ -1470,7 +1470,15 @@ async function orClosed(tabId, act) {
 async function center(tabId, backendNodeId) {
   if (inFrame(backendNodeId)) await showFrame(tabId, splitNode(backendNodeId).frame).catch(() => {});
   await cdp(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => {});
-  const { quads } = await cdp(tabId, 'DOM.getContentQuads', { backendNodeId });
+  // Chrome's way of saying the element has no box at all: hidden, or taken out
+  // and drawn again as a new one (a menu that shut, a list redrawn or dropping
+  // what's scrolled out of it). Agents got only "Could not compute content
+  // quads." (sweep, 1 Dec 2026). Not a script click instead: that would act on
+  // something nobody can see.
+  const { quads } = await cdp(tabId, 'DOM.getContentQuads', { backendNodeId }).catch((e) => {
+    if (!/Could not compute content quads/.test(e.message)) throw e;
+    throw new Error(`that element isn't drawn anywhere on tab ${tabId} now (hidden, scrolled away or redrawn), so it can't be pointed at; snap ${tabId} for fresh refs`);
+  });
   if (!quads?.length) return null;
   const q = quads[0];
   return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 };

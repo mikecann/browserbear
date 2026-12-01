@@ -45,3 +45,14 @@ test("a press the page hasn't confirmed still gets its release, and the click is
   for (let i = 0; i < 50 && !mouse(calls).includes('mouseReleased'); i++) await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(mouse(calls), ['mousePressed', 'mouseReleased']);
 });
+
+test("an element that isn't drawn says so, rather than Chrome's words, and isn't clicked by script", async (t) => {
+  const { browserbear, calls } = await page(t, ({ method }) => {
+    if (method === 'DOM.getContentQuads') throw new Error('Could not compute content quads.');
+  });
+  const err = await browserbear('click', '8', 'e1').then(() => null, (e) => e.stderr);
+  assert.match(err, /isn't drawn anywhere on tab 8 now \(hidden, scrolled away or redrawn\)[^]*snap 8 for fresh refs/);
+  assert.doesNotMatch(err, /content quads/);
+  assert.deepEqual(mouse(calls), []);
+  assert.equal(calls.filter((c) => c.method === 'Runtime.callFunctionOn' && /click/i.test(c.params.functionDeclaration)).length, 0);
+});
