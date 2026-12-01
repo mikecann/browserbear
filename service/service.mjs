@@ -1517,17 +1517,28 @@ async function clickNode(tabId, backendNodeId, { script = false, hover = false, 
   // a frame (1.5-3 s apiece on a busy Mac, 29 Oct), and pressed at x,y
   // already moves the pointer there.
   sending();
+  // A cross-origin frame gets its clicks itself, at its own coordinates. Sent
+  // to the tab at page coordinates, Chrome sometimes still had the frame where
+  // it was before a scroll and gave the click to the page under it, even with
+  // a mouseMoved first (Chrome for Testing, 10 Nov); sent to the frame, never.
+  const frame = inFrame(backendNodeId) ? splitNode(backendNodeId).frame : null;
+  const mouse = (type) => cdp(tabId, 'Input.dispatchMouseEvent', { ...base, type }, INPUT_WAIT_MS, frame);
+  let pressed = false;
   try {
-    // A cross-origin frame gets its clicks itself, at its own coordinates. Sent
-    // to the tab at page coordinates, Chrome sometimes still had the frame where
-    // it was before a scroll and gave the click to the page under it, even with
-    // a mouseMoved first (Chrome for Testing, 10 Nov); sent to the frame, never.
-    const frame = inFrame(backendNodeId) ? splitNode(backendNodeId).frame : null;
-    await cdp(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed' }, INPUT_WAIT_MS, frame);
-    await cdp(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased' }, INPUT_WAIT_MS, frame);
+    await mouse('mousePressed');
+    pressed = true;
+    await mouse('mouseReleased');
   } catch (e) {
     if (!/timed out/.test(e.message)) throw e;
-    return `(the page hadn't confirmed the click after ${INPUT_WAIT_MS / 1000} s, so it's busy; the click has probably landed, check below before retrying)`;
+    if (pressed) return `(the page hadn't confirmed the click after ${INPUT_WAIT_MS / 1000} s, so it's busy; the click has probably landed, check below before retrying)`;
+    // The press is still queued in the browser, and with no release after it
+    // it's half a click, which a page that acts on click never sees; yet this
+    // said the click had probably landed (sweep, 1 Dec 2026). So the release
+    // goes after it, not waited on. Not with a dialog showing: a real mouse's
+    // release is lost under it, and one sent now would click once it's
+    // answered. (A dialog the press opens rejects it, so that never gets here.)
+    if (!state(tabId).dialog) mouse('mouseReleased').catch(() => {});
+    return `(the page hadn't confirmed the press after ${INPUT_WAIT_MS / 1000} s, so it's busy; the click may still land once it catches up, so snap before retrying)`;
   }
   return '';
 }
