@@ -551,7 +551,17 @@ const ops = {
     tab.activeAt = Date.now();
     if (sessionId && frameSessions.get(sessionId)?.tabTarget !== tab.targetId) throw new Error(`No session with given id: ${sessionId}`);
     // The service can ask to wait longer (download's fetch), never shorter.
-    return browserCall(method, params || {}, sessionId || (await sessionFor(tab)), Math.max(30_000, Number(timeoutMs) || 0));
+    const send = async () => browserCall(method, params || {}, sessionId || (await sessionFor(tab)), Math.max(30_000, Number(timeoutMs) || 0));
+    // The service's goto comes here, not to navigate, so this is where the
+    // last page's load error goes, as goTo does it for open. It stayed, and
+    // after one open that failed (a dev server not up yet) every goto in the
+    // tab said the page hadn't loaded, and one that really failed said nothing
+    // (sweep, 1 Dec 2026). The tab's own page only, not a frame's.
+    if (method !== 'Page.navigate' || sessionId || params?.frameId) return send();
+    tab.loadError = undefined;
+    const r = await send();
+    if (r?.errorText && r.errorText !== 'net::ERR_ABORTED') tab.loadError = r.errorText;
+    return r;
   },
 
   // The tab's cross-origin iframes, each with the sessionId cdp takes for it.
