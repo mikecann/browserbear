@@ -3562,11 +3562,15 @@ class FillStopped extends Error {}
 // pages back is off everywhere until it's sorted (fillUnknown).
 const FILLED = path.join(HOME, 'filled-tabs.json');
 let fillUnknown = false;
+// The file was there but couldn't be read, so what this service knows isn't
+// the whole story: it isn't written over, or the next service would take it
+// for all there is and read filled pages back (Gemini's review, 1 Dec 2026).
+let fillUnreadable = false;
 const filledTabs = new Map((() => {
   try {
     return JSON.parse(fs.readFileSync(FILLED, 'utf8')).map(([tab, f]) => [tab, { loaderId: f.loaderId, nodes: new Set(f.nodes) }]);
   } catch (e) {
-    if (e.code !== 'ENOENT') fillUnknown = true;
+    if (e.code !== 'ENOENT') fillUnknown = fillUnreadable = true;
     return [];
   }
 })()); // tabId -> { loaderId, nodes: Set<backendNodeId> }
@@ -3574,11 +3578,14 @@ const saveFilled = () => {
   // The user deleting the file is the way out that eval's error gives, so the
   // first write after that (a fill or snap too, not just eval) starts afresh
   // from what this service knows (Gemini's review, 1 Dec 2026).
-  if (fillUnknown && !fs.existsSync(FILLED)) fillUnknown = false;
+  if (fillUnknown && !fs.existsSync(FILLED)) fillUnknown = fillUnreadable = false;
+  if (fillUnreadable) return false;
   const tmp = `${FILLED}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify([...filledTabs].map(([tab, f]) => [tab, { loaderId: f.loaderId, nodes: [...f.nodes] }])), { mode: 0o600 });
     fs.renameSync(tmp, FILLED);
+    // All this service knows is on disk again, after one that failed.
+    fillUnknown = false;
     return true;
   } catch (e) {
     // Not saved: this service still knows, but one restarted wouldn't.

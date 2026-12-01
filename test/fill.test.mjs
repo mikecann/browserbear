@@ -128,6 +128,12 @@ test("reads come back once the unreadable filled-tabs file is deleted, as the er
     if (now.pid && now.pid !== pid && (await browserbear('profiles').catch(() => '')).includes('●')) break;
   }
   await fails(browserbear('eval', '7', 'document.title'), /eval is off: BrowserBear lost track .* the user can delete that file/s);
+  // A fill meanwhile mustn't write over it: the next service would take the
+  // new file for all there is, and read filled pages back. So it types nothing.
+  await fails(browserbear('fill', '7', '--item', 'aaa'), /fill can't keep track of what it types/);
+  assert.equal(fs.readFileSync(path.join(home, 'filled-tabs.json'), 'utf8'), '{ not json');
   fs.rmSync(path.join(home, 'filled-tabs.json'));
+  // The refused fill still counts its tab as filled until it leaves the page.
+  page.loader = 'L2';
   await browserbear('eval', '7', 'document.title');
 });
