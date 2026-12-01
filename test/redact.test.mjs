@@ -23,9 +23,12 @@ const KEYS = {
 };
 const PEM = '-----BEGIN PRIVATE KEY-----\nMIIEvFak3PrivateKeyForBrowserBear\n-----END PRIVATE KEY-----';
 
+// Snapshots clip long names with "…" before anything is blanked.
+const CLIPPED = ['GOCSPX-Fak3Cl1pped…', 'prod:happy-otter-123|eyJ2MiI6…', 'whsec_ab+/Fak3…', '-----BEGIN RSA PRIVATE KEY----- MIIEpFak3…', 'hf_FakeClippedT…'];
+
 test('keys in the common formats are blanked, and ordinary text is left alone', async (t) => {
   const plain = 'hf_ npm_ SG. glpat- alone, prod:server|ok 🐻';
-  const titles = [...Object.values(KEYS), PEM, plain];
+  const titles = [...Object.values(KEYS), PEM, plain, ...CLIPPED];
   const { browserbear } = await startBear(t, ({ op }) => {
     if (op === 'tabs') return titles.map((title, i) => ({ tabId: i + 1, url: 'https://example.com/', title, active: false }));
     throw new Error(`no ${op} here`);
@@ -34,4 +37,6 @@ test('keys in the common formats are blanked, and ordinary text is left alone', 
   for (const [name, key] of Object.entries(KEYS)) assert.ok(!out.includes(key), `${name} key printed: ${out}`);
   assert.ok(!out.includes('Fak3PrivateKey') && out.includes('[a private key]'), `private key printed: ${out}`);
   assert.ok(out.includes(plain), `ordinary text changed: ${out}`);
+  for (const clipped of CLIPPED) assert.ok(!out.includes(clipped.slice(0, -1)), `clipped key printed: ${clipped}`);
+  assert.equal(out.split('[part of a key]').length - 1, CLIPPED.length, out);
 });

@@ -1127,7 +1127,9 @@ const KEY_FORMATS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, // PEM
 ];
 // The start of one, cut short where a long name is clipped with "…".
-const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposr]-)|(?<![A-Z0-9])AKIA|GOCSPX-|(?<![A-Za-z0-9])(?:glpat-|whsec_|sntr(?:ys|yu)_|lin_api_|dop_v1_|shpat_))[A-Za-z0-9._-]{4,}(?=…)/g;
+// Snapshots clip long names before anything is blanked, so every format above
+// has its start here, and a private key block that lost its end.
+const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposre]-|xoxe\.xox[bp]-|xapp-|glpat-|hf_|npm_|SG\.|gsk_|r8_|dop_v1_|whsec_|shp(?:at|ss|ca|pa)_|lin_api_|sntr(?:ys|yu)_|pypi-)|(?<![A-Z0-9])AKIA|GOCSPX-|(?<![A-Za-z0-9-])(?:prod|dev|preview|project):[a-z0-9-]+(?::[a-z0-9-]+)?\|)[A-Za-z0-9._+/=-]{4,}(?=…)|-----BEGIN [A-Z ]*PRIVATE KEY-----[^…]*(?=…)/g;
 const redactText = (text) =>
   // Clipped ones first: a long key cut short can still look whole, and its
   // "end" would be from the middle (Codex's review).
