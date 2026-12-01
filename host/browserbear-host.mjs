@@ -56,6 +56,9 @@ function connect(delay = 0) {
     const s = net.createConnection(SOCKET);
     s.on('connect', () => {
       log('connected to service');
+      // Back to a quick retry next time: left doubled, a host took 5 s to come
+      // back after every restart once the service had restarted a few times.
+      delay = 0;
       sock = s;
       sayService(true);
       if (hello) s.write(line(hello));

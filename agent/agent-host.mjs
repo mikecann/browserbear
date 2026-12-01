@@ -641,6 +641,7 @@ function connectService(delay = 0) {
   setTimeout(() => {
     const s = net.createConnection(SOCKET);
     s.on('connect', () => {
+      delay = 0; // a quick retry after the next restart, as in host/browserbear-host.mjs
       sock = s;
       s.write(line({ type: 'hello', instance: 'agent-chrome', email: null, name: 'agent', browser: BROWSER_NAME, version: 'agent' }));
       log('connected to service');
