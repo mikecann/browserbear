@@ -532,12 +532,9 @@ const ops = {
   // a reload every agent working there waited 10 s and was told its tab was
   // out of reach, until something asked for --profile agent (sweep, 1 Dec
   // 2026). The new one adopts the browser as it is, and its tabs keep their
-  // ids (tab-ids.json). The lock is its from the start, so it isn't taken for
-  // a second host.
+  // ids (tab-ids.json). It doesn't take this one, its parent, for a second host.
   async reload() {
-    const next = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: 'ignore', cwd: HOME });
-    next.unref();
-    if (next.pid) fs.writeFileSync(LOCK, String(next.pid));
+    spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
     setTimeout(() => process.exit(0), 100);
     return true;
   },
@@ -687,20 +684,18 @@ function connectService(delay = 0) {
 // each taking the connection back as it reconnects, for as long as the browser
 // runs: one started while another was only reconnecting after a service
 // restart, or still restarting an updated browser (sweep, 1 Dec 2026). So a
-// host keeps its pid in agent/host.pid and a second one leaves. The file stays
-// when it exits: a pid there that isn't running tells the service the host has
-// gone, so it starts the next one without waiting for it to come back.
-const LOCK = path.join(DIR, 'host.pid');
-function lockedBy() {
+// second copy of this file leaves. Found by its running process rather than a
+// pid file, which hosts from before this didn't write. The one that started
+// this (reload's handover) doesn't count.
+function otherHost() {
+  const me = fileURLToPath(import.meta.url);
   try {
-    const pid = Number(fs.readFileSync(LOCK, 'utf8'));
-    // The host that started this one is handing over to it (reload).
-    if (!pid || pid === process.pid || pid === process.ppid) return null;
-    // Its command too, not just that it runs: pids get reused.
-    return execFileSync('/bin/ps', ['-o', 'args=', '-p', String(pid)]).toString().includes('agent-host.mjs') ? pid : null;
-  } catch {
-    return null;
-  }
+    for (const row of execFileSync('/bin/ps', ['-axo', 'pid=,args=']).toString().split('\n')) {
+      const [, pid, args] = /^\s*(\d+)\s+(.*)$/.exec(row) || [];
+      if (pid && Number(pid) !== process.pid && Number(pid) !== process.ppid && args.includes(me)) return Number(pid);
+    }
+  } catch {}
+  return null;
 }
 
 log('host up', os.hostname());
@@ -709,14 +704,13 @@ process.on('uncaughtException', (e) => {
   log('failed:', e?.stack || e);
   process.exit(1);
 });
-const other = lockedBy();
+const other = otherHost();
 if (other) {
   log('another host is running, pid', other, "so this one isn't needed");
   // Once that's written: the log has only just opened.
   await new Promise((r) => logFile.end(r));
   process.exit(0);
 }
-fs.writeFileSync(LOCK, String(process.pid));
 await connectChrome().catch((e) => {
   log('failed to start:', e.message);
   process.exit(1);

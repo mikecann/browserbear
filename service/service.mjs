@@ -5,7 +5,7 @@
 //
 // The page logic lives here rather than in the extension, so changing how
 // snapshots or clicks work never needs a new extension release.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -245,22 +245,13 @@ async function findProfile(want) {
 
 // Tests start a fake (test/fakes/agent-host.mjs): the real one starts Helium.
 const AGENT_HOST = process.env.BROWSERBEAR_AGENT_HOST || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent', 'agent-host.mjs');
-// Whether the agents' browser's host has surely gone: the pid in its lock
-// (agent/agent-host.mjs) isn't running. No lock, or one that can't be read,
-// can't say.
+// Whether the agents' browser's host has surely gone: no process is running
+// it. Then there's nothing to wait for, as there is on first use.
 function agentHostGone() {
-  let pid;
   try {
-    pid = Number(fs.readFileSync(path.join(HOME, 'agent', 'host.pid'), 'utf8'));
+    return !execFileSync('/bin/ps', ['-axo', 'args=']).toString().split('\n').some((args) => args.includes(AGENT_HOST));
   } catch {
-    return false;
-  }
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (e) {
-    return e.code === 'ESRCH';
+    return false; // can't tell, so wait as before
   }
 }
 // Single-flight: every ask while one start is under way waits on that one.
@@ -271,9 +262,10 @@ function startAgentChrome() {
     // 40 s: the host may first have to end a browser that updated itself
     // underneath it and won't quit, then start it again (agent/agent-host.mjs).
     for (let i = 0; i < 400 && !profiles.has('agent-chrome'); i++) await sleep(100);
-    agentChrome = null;
     if (!profiles.has('agent-chrome')) throw new Error("the agent's Chrome didn't start; see agent/host.log in BrowserBear's folder");
-  })();
+  })().finally(() => {
+    agentChrome = null; // a start that threw is tried again next time
+  });
   return agentChrome;
 }
 

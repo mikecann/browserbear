@@ -6,7 +6,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { root, startBear } from './harness.mjs';
 
 const until = async (check, ms = 5000) => {
@@ -25,8 +24,6 @@ async function bear(t) {
   fs.mkdirSync(dir, { recursive: true });
   const starts = () => (fs.existsSync(path.join(dir, 'fake-starts')) ? fs.readFileSync(path.join(dir, 'fake-starts'), 'utf8').trim().split('\n').map(Number) : []);
   t.after(() => starts().forEach((pid) => { try { process.kill(pid); } catch {} }));
-  // The lock of a host that has gone, so the first ask doesn't wait for it.
-  fs.writeFileSync(path.join(dir, 'host.pid'), String(spawnSync(process.execPath, ['-e', '']).pid));
   const connected = async () => JSON.parse(await b.browserbear('status')).profiles.includes('agent');
   return { ...b, starts, connected };
 }
