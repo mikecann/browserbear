@@ -115,6 +115,23 @@ test("a still of the user's own Chrome tab, but none once it's handed to them", 
   assert.equal(b.calls.screenshot, 1);
 });
 
+// The guard read the mark, which lives in memory: after a restart, a tab
+// handed over with no --wait had none, and got the debugger every 20 s.
+test("none of a tab handed to them after the service restarts either", async t => {
+  const b = await setup(t);
+  const instance = (await b.rpc('panelState')).tabs[0].profile;
+  await b.browserbear('handoff', '8');
+  const { pid } = JSON.parse(await b.browserbear('status'));
+  process.kill(pid);
+  for (let i = 0; i < 80; i++) {
+    const now = JSON.parse(await b.browserbear('status').catch(() => '{}'));
+    if (now.pid && now.pid !== pid && now.profiles.length) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal((await b.rpc('panelStill', { tab: 8, profile: instance })).data, null);
+  assert.equal(b.calls.screenshot, 0);
+});
+
 test('an older Threadbear panel is told to update', async t => {
   const b = await setup(t);
   await assert.rejects(b.rpc('panelAttach', { tab: 8 }), /older Threadbear/);

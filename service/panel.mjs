@@ -15,7 +15,7 @@ const AGENT = 'agent-chrome';
 // bar up, so those are taken far less often, and never once he has the tab.
 const FRESH_MS = { agent: 3_000, chrome: 20_000 };
 
-export function createPanel({ home, profiles, call, mark, beforeStill = async () => {} }) {
+export function createPanel({ home, profiles, call, mark, handed = () => false, beforeStill = async () => {} }) {
   const file = path.join(home, 'panel-tabs.json');
   let saved = [];
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
@@ -86,7 +86,9 @@ export function createPanel({ home, profiles, call, mark, beforeStill = async ()
     if (have?.then) return have;
     const agent = own.instance === AGENT;
     // Mike's own tab, handed to him: no debugger on it while he signs in.
-    if (!agent && own.handoffs > 0 && mark(own.tabId)?.state === 'yours') return have || { data: null, at: null };
+    // The handoff on disk as well as the mark, which a restarted service
+    // hasn't got until a --wait looks again (or at all, with no --wait).
+    if (!agent && own.handoffs > 0 && (handed(own.tabId) || mark(own.tabId)?.state === 'yours')) return have || { data: null, at: null };
     if (have && Date.now() - have.at < (agent ? FRESH_MS.agent : FRESH_MS.chrome)) return have;
     const size = Math.max(160, Math.min(800, Number(width) || 480));
     const taking = takeStill(own, profile, size).then(

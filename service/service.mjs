@@ -521,7 +521,7 @@ const marks = createMarks({
 // beforeStill: the panel's stills keep the debugger on a tab, so one an agent
 // woke and the user then dragged into their window loses its emulation first
 // (Codex's review).
-const panel = createPanel({ home: HOME, profiles: () => [...profiles.values()], call, mark: tabId => marks.get(tabId),
+const panel = createPanel({ home: HOME, profiles: () => [...profiles.values()], call, mark: tabId => marks.get(tabId), handed: tabId => handed.has(tabId),
   beforeStill: async (tabId) => unlessAgents(tabId, await whose(tabId)) });
 
 // What the pill in an agent's tab says it's doing, per command.
