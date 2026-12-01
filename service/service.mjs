@@ -2145,7 +2145,8 @@ const NOT_A_FIELD = `function (focused) {${EDITABLE}
   // A label stands for its control, and so does anything in one: focusing one
   // that can't be clicks it instead.
   const label = e.closest('label');
-  if (label?.control && !editable(e) && !editable(label.control)) return 'the label of a ' + (label.control.tagName === 'INPUT' ? label.control.type + ' input' : label.control.tagName.toLowerCase());
+  // Not a select's: typed keys pick its option, and the select itself is in it.
+  if (label?.control && label.control !== e && label.control.tagName !== 'SELECT' && !editable(e) && !editable(label.control)) return 'the label of a ' + (label.control.tagName === 'INPUT' ? label.control.type + ' input' : label.control.tagName.toLowerCase());
   return null;
 }`;
 async function notAField(tabId, node, focused) {
