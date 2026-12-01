@@ -367,6 +367,11 @@ function loaded(tab, timeoutMs = 25_000) {
   return new Promise((resolve) => {
     const start = Date.now();
     const look = () => {
+      // A tab closed while it loads (its window shut, or the page closing
+      // itself) never finishes, and open waited the whole 25 s to say it had
+      // gone (sweep, 1 Dec 2026). Resolved, not rejected, so the service's
+      // error still names the tab.
+      if (!known.has(tab.tabId)) return resolve(tab);
       if (tab.status === 'complete' || Date.now() - start > timeoutMs) return resolve(tab);
       setTimeout(look, 50);
     };
