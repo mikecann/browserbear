@@ -68,10 +68,14 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
   }
 
   async function takeStill(own, profile, width) {
-    // false: the tab is in the user's own window now (handed to them, still or
-    // after a handoff --wait finished, or dragged there), so no debugger on it.
-    if ((await beforeStill(own.tabId).catch(() => {})) === false) throw new Error("the user's tab");
-    if (profile.instance === AGENT) return call(profile, 'still', { tabId: own.tabId, width }, 10_000);
+    const agent = profile.instance === AGENT;
+    // false: a tab in the user's own Chrome window now (handed to them, still or
+    // after a handoff --wait finished, or dragged there), so no debugger on it,
+    // nor on one whose owner can't be told. The agents' browser takes its stills
+    // without a debugger bar, and its panel is where the user clicks Done.
+    const go = await beforeStill(own.tabId).catch(() => (agent ? undefined : false));
+    if (!agent && go === false) throw new Error("the user's tab");
+    if (agent) return call(profile, 'still', { tabId: own.tabId, width }, 10_000);
     const metrics = await call(profile, 'cdp', { tabId: own.tabId, method: 'Page.getLayoutMetrics', params: {} }, 5_000);
     const view = metrics.cssVisualViewport || metrics.visualViewport;
     const scale = Math.min(1, width / view.clientWidth);

@@ -156,6 +156,25 @@ test("none of a tab left in the user's window after a handoff wait finishes", as
   assert.equal(b.calls.screenshot, 0);
 });
 
+// The agents' browser draws its own stills, with no debugger bar, and the panel
+// is where the user clicks Done for those handoffs, so they keep their still.
+test("a still of an agents'-browser tab while it's handed over", async t => {
+  const b = await setup(t, { agents: true });
+  await b.browserbear('handoff', '8');
+  assert.equal((await b.rpc('panelStill', { tab: 8, profile: 'agent-chrome' })).data, 'c3RpbGw=');
+  assert.equal(b.calls.still, 1);
+});
+
+// If BrowserBear can't tell whose a Chrome tab is (here agent-only is on, so it
+// won't look at the user's profiles at all), it takes no still of it.
+test("no still of a user's Chrome tab whose owner can't be told", async t => {
+  const b = await setup(t);
+  const instance = (await b.rpc('panelState')).tabs[0].profile;
+  await b.browserbear('agent-only', 'on');
+  assert.equal((await b.rpc('panelStill', { tab: 8, profile: instance })).data, null);
+  assert.equal(b.calls.screenshot, 0);
+});
+
 test('an older Threadbear panel is told to update', async t => {
   const b = await setup(t);
   await assert.rejects(b.rpc('panelAttach', { tab: 8 }), /older Threadbear/);

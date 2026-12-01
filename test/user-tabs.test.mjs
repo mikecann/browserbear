@@ -152,8 +152,29 @@ test('claim by id takes that tab even when another tab mentions the number', asy
   });
   assert.doesNotMatch(await browserbear('claim', '6'), /several tabs match/);
   await browserbear('cdp', '6', 'Page.reload');
-  // Text still finds every tab it's in.
-  assert.match(await browserbear('claim', 'news'), /News|claimed|tab 6/);
+  // Text still finds every tab it's in, spaces round it or not.
+  assert.doesNotMatch(await browserbear('claim', ' news '), /several tabs match/);
+  // Nothing to match isn't every tab.
+  await assert.rejects(browserbear('claim', ' '), (e) => (assert.match(e.stderr, /claim needs/), true));
+});
+
+test('claim by an id two profiles share asks for the profile', async (t) => {
+  const { browserbear, env } = await startBear(t, ({ op }) => {
+    if (op === 'tabs') return [
+      { tabId: 6, url: 'https://news.example/', title: 'News', active: true, agent: false, bear: false },
+      { tabId: 7, url: 'https://github.com/mike/repo/issues/6', title: 'Issue 6', active: false, agent: false, bear: false },
+    ];
+    return true;
+  });
+  const other = addHost(t, env, { type: 'hello', instance: 'second', email: 'two@example.com', name: 'Two', version: 'test' }, ({ op }) => {
+    if (op === 'tabs') return [{ tabId: 6, url: 'https://mail.example/', title: 'Mail', active: true, agent: false, bear: false }];
+    return true;
+  });
+  for (let i = 0; i < 100 && !JSON.parse(await browserbear('status')).profiles.some((p) => /Two/.test(p)); i++) await new Promise((r) => setTimeout(r, 20));
+  const out = await browserbear('claim', '6');
+  assert.match(out, /several tabs match; pick one by id and --profile/);
+  assert.doesNotMatch(out, /Issue 6/);
+  void other;
 });
 
 // Another profile's host into the same service, as in tab-gone.test.mjs.

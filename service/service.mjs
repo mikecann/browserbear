@@ -3001,21 +3001,24 @@ const commands = {
   // Find one of Mike's own tabs by a bit of its URL or title.
   // Or by its id, to take on a tab the user asked an agent to work in.
   async claim({ match, profile, thread }) {
+    const m = String(match ?? '').trim();
+    // An empty match is in every address.
+    if (!m) throw new Error("claim needs part of a tab's address or title, or its id");
     const list = profile ? [await findProfile(profile)] : [...profiles.values()];
     let hits = [];
     for (const p of list) {
       for (const t of await call(p, 'tabs')) {
         remember(p.instance, t);
-        if (String(t.tabId) === match.trim() || `${t.url} ${t.title}`.toLowerCase().includes(match.toLowerCase())) hits.push({ p, t });
+        if (String(t.tabId) === m || `${t.url} ${t.title}`.toLowerCase().includes(m.toLowerCase())) hits.push({ p, t });
       }
     }
     // An id is that tab, not every tab with those digits in its address or
     // title, or `claim <id>` (which the refusals suggest) could never pick one.
-    const byId = hits.filter(({ t }) => String(t.tabId) === match.trim());
-    if (byId.length === 1) hits = byId;
-    if (!hits.length) throw new Error(`no open tab matches "${match}"`);
+    const byId = hits.filter(({ t }) => String(t.tabId) === m);
+    if (byId.length) hits = byId;
+    if (!hits.length) throw new Error(`no open tab matches "${m}"`);
     if (hits.length > 1) {
-      return `several tabs match; pick one by id:\n${hits.map(({ p, t }) => `  ${t.tabId} [${describe(p)}] ${redact(t.title).slice(0, 60)} <${redact(t.url).slice(0, 100)}>`).join('\n')}`;
+      return `several tabs match; pick one by id${byId.length ? ' and --profile (two profiles have a tab with that id)' : ''}:\n${hits.map(({ p, t }) => `  ${t.tabId} [${describe(p)}] ${redact(t.title).slice(0, 60)} <${redact(t.url).slice(0, 100)}>`).join('\n')}`;
     }
     claimed.add(hits[0].t.tabId);
     // Before the snapshot, which stops short at a JS dialog: a tab an agent
