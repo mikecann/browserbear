@@ -88,7 +88,7 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
     // Mike's own tab, handed to him: no debugger on it while he signs in.
     // The handoff on disk as well as the mark, which a restarted service
     // hasn't got until a --wait looks again (or at all, with no --wait).
-    if (!agent && own.handoffs > 0 && (handed(own.tabId) || mark(own.tabId)?.state === 'yours')) return have || { data: null, at: null };
+    if (!agent && (handed(own.tabId) || (own.handoffs > 0 && mark(own.tabId)?.state === 'yours'))) return have || { data: null, at: null };
     if (have && Date.now() - have.at < (agent ? FRESH_MS.agent : FRESH_MS.chrome)) return have;
     const size = Math.max(160, Math.min(800, Number(width) || 480));
     const taking = takeStill(own, profile, size).then(
