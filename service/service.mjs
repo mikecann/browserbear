@@ -354,6 +354,13 @@ async function ownerOf(tabId) {
 // got Mike's own tab on the same page (he was replying to his launch post in
 // it), and closed it. The extension already knew which was which.
 async function whose(tabId) {
+  const owner = await whoseNow(tabId);
+  // Kept for framesFor, from every caller (the panel's stills too).
+  if (owner.who === 'agent') agentNow.add(tabId);
+  else agentNow.delete(tabId);
+  return owner;
+}
+async function whoseNow(tabId) {
   const p = await ownerOf(tabId);
   const tabs = await call(p, 'tabs');
   const t = tabs.find((x) => x.tabId === tabId);
@@ -1263,7 +1270,17 @@ const hiddenNote = (tabId) =>
   `note: tab ${tabId} is hidden (behind another tab or window), so Chrome slows its timers and pages that draw on them (YouTube Studio's analytics) can take a minute to fill in. It's one of the user's own tabs, so BrowserBear doesn't make it think it's in front; browserbear show ${tabId} brings it forward in its window.`;
 
 // The commands that attach the debugger to a tab.
-const DEBUGS = new Set([...WAKES, 'cdp', 'goto', 'dialog', 'fill']);
+const DEBUGS = new Set([...WAKES, 'cdp', 'goto', 'dialog', 'fill', 'download']);
+// An extension too old to leave frames alone (it ignores framesFor) would clear
+// a prompt the user is answering in a tab handed to them, and a passkey prompt
+// cleared never comes back, so the debugger stays out of those.
+function refuseOldOnHanded(tabId, p) {
+  if (!handed.has(tabId) || !p || p.instance === AGENT_INSTANCE || !olderThan(p.version, KEEPS_FRAMES)) return;
+  throw new Error(
+    `tab ${tabId} is handed to the user, and ${describe(p)}'s BrowserBear extension (${p.version || 'an old one'}) is too old to leave their password manager alone there: if a prompt of theirs is up (1Password asking for a passkey, say), getting the debugger in would clear it, and the page would wait on it for good. ` +
+      `To wait for them to finish: browserbear handoff ${tabId} --wait, which doesn't use the debugger. If they've finished and you need to carry on in it, add --user-tab. Updating the extension (browserbear reload, for an unpacked one) lifts this`,
+  );
+}
 const handedNote = (tabId) =>
   `note: tab ${tabId} is handed to the user, and this attached BrowserBear's debugger to it while they may be working there: Chrome's "started debugging" bar comes up, and their password manager's prompts (a passkey, say) cut it off. To wait for them to finish, browserbear handoff ${tabId} --wait watches without it; browserbear release ${tabId} lets go of it now.`;
 
@@ -1516,7 +1533,9 @@ async function settleAfterAction(tabId, timeoutMs = 20_000) {
     // the snapshot after this says so.
     const look = await evaluate(tabId, `[window.__browserbear ?? null, document.readyState]`).catch((e) => {
       if (e.cutOff) throw e;
-      return e.refused ? ['here'] : null;
+      // Kept out by a prompt the click may have brought up: stop waiting, and
+      // the look after this says so.
+      return e.refused || e.keptOut ? ['here'] : null;
     });
     if (!look && (await tabNow(tabId)) === null) return; // it closed, which isn't going to load
     const [mark, ready] = look || ['leaving'];
@@ -2860,7 +2879,7 @@ async function evaluate(tabId, expression) {
 // For the waits on a page to load: a refusal, a closed tab or a stuck page
 // won't get better by trying again.
 const unlessRefused = (e) => {
-  if (e.refused || e.closed || e.stuck || e.cutOff) throw e;
+  if (e.refused || e.keptOut || e.closed || e.stuck || e.cutOff) throw e;
   return null;
 };
 // A frame that can't be looked at is left out, but not one BrowserBear was
@@ -3096,9 +3115,11 @@ const commands = {
 
   // Long enough for the agents' browser to restart itself first, when it has
   // updated underneath itself (agent/agent-host.mjs).
-  async open({ profile, url, thread }) {
+  async open(args) {
+    const { profile, url, thread } = args;
     const p = await findProfile(profile);
     const tab = remember(p.instance, await call(p, 'open', { url, thread }, OPEN_OP_MS));
+    args.noteTab = tab.tabId; // for the cleared-frame note
     panel.remember(tab.tabId, thread, p.instance, true);
     marks.used(tab.tabId, thread, `opening ${hostOf(url)}`);
     bearTabs.add(tab.tabId);
@@ -3123,7 +3144,8 @@ const commands = {
 
   // Find one of Mike's own tabs by a bit of its URL or title.
   // Or by its id, to take on a tab the user asked an agent to work in.
-  async claim({ match, profile, thread }) {
+  async claim(args) {
+    const { match, profile, thread, userTab } = args;
     const m = String(match ?? '').trim();
     // An empty match is in every address.
     if (!m) throw new Error("claim needs part of a tab's address or title, or its id");
@@ -3145,6 +3167,8 @@ const commands = {
     }
     // Another profile's tab with the same id was seen after it.
     remember(hits[0].p.instance, hits[0].t);
+    if (!userTab) refuseOldOnHanded(hits[0].t.tabId, hits[0].p);
+    args.noteTab = hits[0].t.tabId; // for the cleared-frame note
     claimed.add(hits[0].t.tabId);
     // Before the snapshot, which stops short at a JS dialog: a tab an agent
     // woke and the user then dragged out is theirs now (Codex's review).
@@ -3699,8 +3723,8 @@ function onHostMessage(profile, msg) {
   clearTimeout(waiter.timer);
   if (msg.ok) waiter.resolve(msg.result);
   // A frame the extension left in a user's tab keeps it out until they're
-  // done, so the waits that retry stop at once (refused), saying why.
-  else waiter.reject(Object.assign(new Error(msg.error), KEPT_OUT.test(msg.error) ? { refused: true } : {}));
+  // done, so the waits that retry stop at once (keptOut), saying why.
+  else waiter.reject(Object.assign(new Error(msg.error), KEPT_OUT.test(msg.error) ? { keptOut: true } : {}));
 }
 const KEPT_OUT = /is open in tab \d+, which is the user's to work in/;
 
@@ -3870,11 +3894,12 @@ async function onClientMessage(conn, msg) {
   const fn = commands[msg.cmd];
   let using = null; // the tab this command works in, for its marks
   let note;
+  let args = null;
   // A frame the extension cleared on its way in, from the wake before the
   // command on: errors get the note too, as one that appeared mid-command fails.
   const started = Date.now();
   const withCleared = (n) => {
-    const tab = Number(msg.args?.tab);
+    const tab = Number(args?.noteTab ?? args?.tab);
     const cleared = Number.isInteger(tab) && tabState.has(tab) && state(tab).cleared;
     if (!cleared || cleared.at < started) return n;
     state(tab).cleared = null; // told once
@@ -3888,7 +3913,7 @@ async function onClientMessage(conn, msg) {
     }
     if (!fn) throw new Error(`unknown command ${msg.cmd}`);
     if (msg.cmd !== 'status') await hostsReady();
-    const args = { ...(msg.args || {}), thread: msg.thread };
+    args = { ...(msg.args || {}), thread: msg.thread };
     // Left as text when it isn't a number: handoff also takes a URL.
     if (/^\d+$/.test(String(args.tab))) args.tab = Number(args.tab);
     // reload with no profile only reloads the extension where it's running.
@@ -3896,18 +3921,11 @@ async function onClientMessage(conn, msg) {
     let owner = null;
     if (typeof args.tab === 'number' && (USES[msg.cmd] || msg.cmd === 'close')) {
       owner = await whose(args.tab);
-      if (owner.who === 'agent') agentNow.add(args.tab);
-      else agentNow.delete(args.tab);
       // An extension too old to leave frames alone would clear a prompt the user
       // is answering there, and a passkey prompt cleared never comes back. First,
       // as unlessAgents below can attach; a handed tab has no emulation to turn
       // off, as handoff detached from it.
-      if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd) && !args.userTab && owner?.p && owner.p.instance !== AGENT_INSTANCE && olderThan(owner.p.version, KEEPS_FRAMES)) {
-        throw new Error(
-          `tab ${args.tab} is handed to the user, and ${describe(owner.p)}'s BrowserBear extension (${owner.p.version || 'an old one'}) is too old to leave their password manager alone there: if a prompt of theirs is up (1Password asking for a passkey, say), getting the debugger in would clear it, and the page would wait on it for good. ` +
-            `To wait for them to finish: browserbear handoff ${args.tab} --wait, which doesn't use the debugger. If they've finished and you need to carry on in it, add --user-tab. Updating the extension (browserbear reload, for an unpacked one) lifts this`,
-        );
-      }
+      if (DEBUGS.has(msg.cmd) && !args.userTab) refuseOldOnHanded(args.tab, owner.p);
       // Before any refusal below: a tab that's become the user's loses the
       // emulation even when the command on it is refused (Codex's review).
       await unlessAgents(args.tab, owner);

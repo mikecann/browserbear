@@ -92,6 +92,8 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
     assert.match(e.stderr, /tab 4 is handed to the user, and .*BrowserBear extension \(0\.3\.8\) is too old to leave their password manager alone there.*handoff 4 --wait.*--user-tab/);
     return true;
   });
+  // claim takes a look too, so it's kept out the same way.
+  await assert.rejects(run('claim', '4'), (e) => (assert.match(e.stderr, /too old to leave their password manager alone/), true));
   assert.deepEqual(cdp, []);
   assert.equal((await run('eval', '4', 'document.title', '--user-tab')).stdout.trim(), 'page');
   // Not the agent's own tabs.

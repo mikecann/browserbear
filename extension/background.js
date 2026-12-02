@@ -363,7 +363,7 @@ const ops = {
   // frames: 'clear' or 'keep' says whether another extension's frame that
   // locks the debugger out may be cleared (see blankExtensionFrames). The
   // service says, as only it knows a tab lent with claim or handed over;
-  // without a word, only one of BrowserBear's own window's that isn't handed over.
+  // without a word, only one in BrowserBear's own window.
   async cdp({ tabId, method, params, sessionId, frames }) {
     // A screencast shows the page as it draws, so the pill stays out of it
     // for as long as the cast runs, not just around one command.
