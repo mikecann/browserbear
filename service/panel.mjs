@@ -73,7 +73,7 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
     if (profile.instance === AGENT) return call(profile, 'still', { tabId: own.tabId, width }, 10_000);
     // false: a tab in the user's own Chrome window now (handed to them, still or
     // after a handoff --wait finished, or dragged there), so no debugger on it,
-    // nor on one whose owner can't be told.
+    // nor when looking that up fails.
     if ((await beforeStill(own.tabId).catch(() => false)) === false) throw new Error("the user's tab");
     const metrics = await call(profile, 'cdp', { tabId: own.tabId, method: 'Page.getLayoutMetrics', params: {} }, 5_000);
     const view = metrics.cssVisualViewport || metrics.visualViewport;
