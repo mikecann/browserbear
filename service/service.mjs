@@ -676,7 +676,7 @@ async function loadFrames(tabId) {
   // A cut-off that lasts is an error, not a page with no frames: snap would
   // quietly leave out a payments form.
   const p = await ownerOf(tabId);
-  const got = await whileCutOff(tabId, () => call(p, 'frames', { tabId })).catch((e) => {
+  const got = await whileCutOff(p, tabId, () => call(p, 'frames', { tabId })).catch((e) => {
     if (e.cutOff) throw e;
     return [];
   });
@@ -692,7 +692,7 @@ async function sendToFrame(p, tabId, frame, method, params, timeoutMs) {
   let renewed = false;
   // Cut off (see send()): attaching again gives every frame a new session, so
   // each try asks for the frames afresh.
-  return whileCutOff(tabId, async () => {
+  return whileCutOff(p, tabId, async () => {
     for (;;) {
       if (!f) f = (await loadFrames(tabId)).get(frame);
       if (!f) throw new Error(`that ref is in a frame tab ${tabId} no longer has; snap ${tabId} for fresh refs`);
@@ -761,9 +761,18 @@ async function refusal(p, tabId) {
 // Chrome shows one "BrowserBear started debugging this browser" bar for the
 // extension across every profile (it's keyed by extension id), and closes it the
 // moment any tab can't take it, which detaches every BrowserBear session there is
-// with canceled_by_user. Another profile's window opening did that, so each
-// attach was cut off as it was made, for a minute at a time (Zoho, 17 Nov 2026:
-// every burst of those in the log follows the cannstudios profile opening).
+// with canceled_by_user. A tab can't take it when it already has a bar with the
+// same words (Chrome's InfoBarManager refuses a duplicate), and the words are
+// the extension's name: so a second copy of BrowserBear (the Web Store's 0.3.8
+// in mike@cannstudios.co next to the unpacked one everywhere else, a different
+// extension id) cut off every attach the other made for as long as it was
+// debugging a tab of its own. The Browser panel showing that copy's tab kept
+// it debugging, and so every read in the other profiles failed for an hour
+// (2 Dec 2026). Each burst of these since 9 Nov started as an old copy said
+// hello (19 Nov: a second after the 0.3.8 in gangbusters.io did), which was
+// taken then for "another profile's window opening". The unpacked copy now
+// has a name of its own (see the manifest), and the error names any copy
+// still sharing one.
 // "Not attached" means the command never reached the page, so it's safe to send
 // again; the extension attaches afresh on the next one, as its onDetach forgot
 // the old session.
@@ -775,7 +784,7 @@ const CUT_OFF_WAIT_MS = Number(process.env.BROWSERBEAR_CUT_OFF_WAIT_MS) || 20_00
 // Once a command has waited the whole budget, the ones after it (and the
 // looks that shrug off errors) fail at once until one gets in: a type, with
 // its several looks before it types, added up to 80 s of waits (Codex's review).
-async function whileCutOff(tabId, attempt) {
+async function whileCutOff(p, tabId, attempt) {
   const s = state(tabId);
   const wait = s.gaveUpAt && Date.now() - s.gaveUpAt < CUT_OFF_WAIT_MS ? 0 : CUT_OFF_WAIT_MS;
   // Each try is an attach Chrome cuts off again. Spaced out, so a cut-off
@@ -791,22 +800,64 @@ async function whileCutOff(tabId, attempt) {
       if (!CUT_OFF.test(e.message)) throw e;
       if (Date.now() >= until) {
         if (wait) s.gaveUpAt = Date.now();
-        throw cutOffError(tabId, e);
+        throw cutOffError(p, tabId, e);
       }
       await sleep(Math.min(pause, Math.max(0, until - Date.now())));
     }
   }
 }
 
-const send = (p, tabId, method, params, timeoutMs) => whileCutOff(tabId, () => sendOnce(p, tabId, method, params, timeoutMs));
+const send = (p, tabId, method, params, timeoutMs) => whileCutOff(p, tabId, () => sendOnce(p, tabId, method, params, timeoutMs));
+
+// The extension's name, as Chrome puts it in the debugging bar. Copies from
+// before 0.3.15 don't say, and were all called BrowserBear.
+const extensionName = (p) => p.extensionName || 'BrowserBear';
+
+// Other copies of BrowserBear connected from this Chrome whose debugging bar
+// has the same words as p's, so only one of them can be debugging at a time
+// (see CUT_OFF). A different copy: another extension id, or, for copies that
+// don't say theirs, another version.
+function rivalCopies(p) {
+  if (!p || p.instance === AGENT_INSTANCE) return [];
+  const differ = (q) => (p.extensionId && q.extensionId ? p.extensionId !== q.extensionId : p.version !== q.version);
+  return [...profiles.values()].filter((q) => q !== p && q.instance !== AGENT_INSTANCE && extensionName(q) === extensionName(p) && differ(q));
+}
+
+const copyLine = (q) => `${q.version} in ${describe(q)}`;
+
+// Which copy to take out: the older, where that's clear. An unpacked copy
+// from before 0.3.15 stops clashing once reloaded, as it then has a name of
+// its own.
+function copyAdvice(p, rivals) {
+  const reload = p.extensionName ? '' : '; or run browserbear reload, which gives an unpacked copy a name of its own';
+  if (rivals.every((q) => newer(p, q) === p)) return `Remove the older copy at chrome://extensions in ${rivals.map(describe).join(' and ')} (load the unpacked one there instead)${reload}`;
+  if (rivals.every((q) => newer(p, q) === q)) return `This profile's copy is the older one: remove it at chrome://extensions in ${describe(p)}${reload}`;
+  return `Keep one copy of BrowserBear across Chrome's profiles: remove the others at chrome://extensions${reload}`;
+}
 
 // cutOff: the waits for a page to load or draw stop at this rather than wait
 // out the same 20 s again.
-function cutOffError(tabId, e) {
-  const why = state(tabId).cutOffAt
-    ? `Chrome kept cutting BrowserBear's debugger off from tab ${tabId} as it attached (canceled_by_user, for ${Math.round(CUT_OFF_WAIT_MS / 1000)} s). Chrome does that to every BrowserBear session when one of its windows can't show the "started debugging this browser" bar, usually another Chrome profile's window that has just opened`
-    : `BrowserBear's debugger kept losing tab ${tabId} (${e.message}) for ${Math.round(CUT_OFF_WAIT_MS / 1000)} s`;
-  return Object.assign(new Error(`${why}. The page itself is fine and it usually clears within a minute: try again shortly, or close any Chrome window that's just opened`), { cutOff: true });
+function cutOffError(p, tabId, e) {
+  const secs = Math.round(CUT_OFF_WAIT_MS / 1000);
+  if (!state(tabId).cutOffAt) {
+    return Object.assign(new Error(`BrowserBear's debugger kept losing tab ${tabId} (${e.message}) for ${secs} s. The page itself is fine and it usually clears within a minute: try again shortly`), { cutOff: true });
+  }
+  const cut = `Chrome kept cutting BrowserBear's debugger off from tab ${tabId} as it attached (canceled_by_user, for ${secs} s)`;
+  const rivals = rivalCopies(p);
+  if (rivals.length) {
+    return Object.assign(
+      new Error(
+        `${cut}. Another copy of BrowserBear is running in this Chrome (${rivals.map(copyLine).join(', ')}), a different extension from this profile's (${copyLine(p)}) with the same name. Chrome shows one "${extensionName(p)} started debugging this browser" bar per name, so while that copy is debugging any tab (Threadbear's Browser panel showing one of its tabs keeps it debugging) it cuts this one off. The page itself is fine. ${copyAdvice(p, rivals)}`,
+      ),
+      { cutOff: true },
+    );
+  }
+  return Object.assign(
+    new Error(
+      `${cut}. Chrome does that to every BrowserBear session when its "started debugging this browser" bar can't stay up: a tab that already shows a bar with the same words (another extension named "${extensionName(p)}" debugging it, in any profile), or someone clicking the bar's Cancel. The page itself is fine: try again shortly, and if it lasts, look at chrome://extensions in each profile for a second BrowserBear`,
+    ),
+    { cutOff: true },
+  );
 }
 
 async function sendOnce(p, tabId, method, params, timeoutMs) {
@@ -2917,7 +2968,10 @@ const commands = {
   async profiles() {
     // Two copies of the extension in one profile (see findTwins).
     const pairs = [...twins].filter(([a, b]) => a < b && profiles.has(a) && profiles.has(b)).map(([a, b]) => [profiles.get(a), profiles.get(b)]);
-    const withTwins = (list) => [list, ...pairs.map(([a, b]) => `(${describe(a)} has two BrowserBear extensions, ${a.version} and ${b.version}, which each keep their own idea of which tabs are agents'. Remove the older one at chrome://extensions in that profile.)`)].join('\n');
+    // Copies across profiles that clash over the debugging bar (see CUT_OFF).
+    const clash = [...profiles.values()].filter((q) => rivalCopies(q).length);
+    const clashLine = clash.length ? [`(Different copies of BrowserBear with the same name: ${clash.map(copyLine).join(', ')}. While one is debugging a tab Chrome cuts the others off, so reads fail; keep one, unpacked, at chrome://extensions.)`] : [];
+    const withTwins = (list) => [list, ...pairs.map(([a, b]) => `(${describe(a)} has two BrowserBear extensions, ${a.version} and ${b.version}, which each keep their own idea of which tabs are agents'. Remove the older one at chrome://extensions in that profile.)`), ...clashLine].join('\n');
     const connected = [...profiles.values()];
     const known = chromeProfiles();
     if (!known) {
@@ -3840,9 +3894,11 @@ const server = net.createServer((conn) => {
           old.pending.clear();
           old.conn.destroy();
         }
-        profile = { instance: msg.instance, email: msg.email, name: msg.name || known.name || menuNames.get(msg.email), menuName: menuNames.get(msg.email), dir: known.dir, browser: msg.browser, version: msg.version, conn, pending: new Map() };
+        profile = { instance: msg.instance, email: msg.email, name: msg.name || known.name || menuNames.get(msg.email), menuName: menuNames.get(msg.email), dir: known.dir, browser: msg.browser, version: msg.version, extensionId: msg.extensionId, extensionName: msg.extensionName, conn, pending: new Map() };
         profiles.set(msg.instance, profile);
         log('hello from', describe(profile), msg.version);
+        const rivals = rivalCopies(profile);
+        if (rivals.length) log(`another copy of BrowserBear named the same: ${copyLine(profile)} and ${rivals.map(copyLine).join(', ')}; while one is debugging a tab Chrome cuts the others off`);
         findTwins(profile).catch((e) => log('cannot compare twins:', e.message));
         marks.resend();
         // The name agents will find this profile by, for the setup page.

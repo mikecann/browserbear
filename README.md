@@ -75,6 +75,12 @@ browserbear CLI (or Threadbear)
   names the pair so the older one can be removed, and `--profile <email>` opens new
   tabs with the newer one. An attach that finds another debugger on the tab says so,
   rather than taking it for its own.
+- The unpacked extension is called "BrowserBear (unpacked)", the Web Store's "BrowserBear".
+  Chrome's "started debugging this browser" bar can't show twice with the same words, so
+  two copies named the same (the Web Store's in one profile, unpacked in the others)
+  cut each other off: while one is debugging a tab, every read in the other's profiles
+  fails with canceled_by_user. Such a cut-off names the other copy, and `profiles` lists
+  copies that clash.
 - `type` into a code split across one-character boxes fills the row one character per
   box, leaving out spaces and dashes, and reads it back.
 - `type` reads the field back. If inserted text changed nothing after a couple of

@@ -116,7 +116,10 @@ async function hello() {
     return fresh;
   });
   const user = await chrome.identity.getProfileUserInfo({ accountStatus: 'ANY' });
-  post({ type: 'hello', instance, email: user.email || null, version: chrome.runtime.getManifest().version, panelPopups: true, screencast: true });
+  const { name, version } = chrome.runtime.getManifest();
+  // Id and name: another copy named the same (the Web Store's next to this
+  // unpacked one) cuts this one's debugger off, and the service names it.
+  post({ type: 'hello', instance, email: user.email || null, version, extensionId: chrome.runtime.id, extensionName: name, panelPopups: true, screencast: true });
 }
 
 function post(msg) {
@@ -988,8 +991,9 @@ async function attach(tabId) {
       await chrome.debugger.attach({ tabId }, '1.3');
       // So dialogs (like "Leave site?") are reported from the first command.
       await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch((e) => {
-        // Chrome cut us off as we attached (canceled_by_user, when one of its
-        // windows can't show the "debugging this browser" bar). Said the way
+        // Chrome cut us off as we attached (canceled_by_user, when its
+        // "debugging this browser" bar can't show: another copy of BrowserBear
+        // with this name is debugging a tab, see CUT_OFF). Said the way
         // Chrome says it before a command is sent, so the service knows the
         // command never ran and tries again: "Detached while handling command"
         // would read as one that may have (Zoho, 17 Nov 2026).
