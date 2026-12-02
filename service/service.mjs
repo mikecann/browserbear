@@ -801,7 +801,7 @@ async function whileCutOff(p, tabId, attempt) {
       if (!CUT_OFF.test(e.message)) throw e;
       if (Date.now() >= until) {
         if (wait) s.gaveUpAt = Date.now();
-        throw cutOffError(p, tabId, e);
+        throw await cutOffError(p, tabId, e);
       }
       await sleep(Math.min(pause, Math.max(0, until - Date.now())));
     }
@@ -841,14 +841,47 @@ function copyAdvice(p, rivals) {
   return `Keep one copy of BrowserBear: remove the other at chrome://extensions in ${where(rivals)}`;
 }
 
+// The New Tab page doesn't take the debugging bar either: on 2 Dec 2026 one of
+// the user's own windows with chrome://newtab/ in front (and three other tabs)
+// cut off every attach in its profile for over five minutes, while another
+// profile, on another copy, was fine. Bringing one of its other tabs to the
+// front cleared it at once, closing nothing. That isn't done for them: it's
+// the user's window, and they may be about to type into that New Tab page.
+const NEW_TAB = /^(chrome:\/\/(newtab|new-tab-page)\b|chrome-search:\/\/local-ntp)/;
+
+// Windows, in p's profile and any other on the same extension (they share the
+// bar), whose tab in front is a New Tab page.
+async function newTabWindows(p) {
+  const shared = [p, ...[...profiles.values()].filter((q) => q !== p && q.instance !== AGENT_INSTANCE && p.extensionId && q.extensionId === p.extensionId)];
+  const found = [];
+  for (const q of shared) {
+    const tabs = await call(q, 'tabs', {}, 3_000).catch(() => []);
+    for (const t of tabs.filter((t) => t.active && NEW_TAB.test(t.url))) {
+      const others = tabs.filter((o) => o.windowId === t.windowId && o !== t).map((o) => `"${(o.title || o.url).slice(0, 60)}"`);
+      const list = others.length > 4 ? `${others.slice(0, 4).join(', ')} and ${others.length - 4} more` : others.join(', ');
+      found.push(`window ${t.windowId} in ${describe(q)}${others.length ? ` (its other tabs: ${list})` : ''}`);
+    }
+  }
+  return found;
+}
+
 // cutOff: the waits for a page to load or draw stop at this rather than wait
 // out the same 20 s again.
-function cutOffError(p, tabId, e) {
+async function cutOffError(p, tabId, e) {
   const secs = Math.round(CUT_OFF_WAIT_MS / 1000);
   if (!state(tabId).cutOffAt) {
     return Object.assign(new Error(`BrowserBear's debugger kept losing tab ${tabId} (${e.message}) for ${secs} s. The page itself is fine and it usually clears within a minute: try again shortly`), { cutOff: true });
   }
   const cut = `Chrome kept cutting BrowserBear's debugger off from tab ${tabId} as it attached (canceled_by_user, for ${secs} s)`;
+  const newTabs = await newTabWindows(p);
+  if (newTabs.length) {
+    return Object.assign(
+      new Error(
+        `${cut}. A Chrome window has the New Tab page (chrome://newtab/) as its tab in front: ${newTabs.join('; ')}. Chrome's "${extensionName(p)} started debugging this browser" bar can't show on that page, and while it can't stay up Chrome cuts BrowserBear's debugger off. The page itself is fine. Switch that window to any of its other tabs (nothing needs closing) and it clears at once`,
+      ),
+      { cutOff: true },
+    );
+  }
   const rivals = rivalCopies(p);
   if (rivals.length) {
     return Object.assign(
@@ -864,7 +897,7 @@ function cutOffError(p, tabId, e) {
   const unsure = unknown.length ? ` (${unknown.map(copyLine).join(', ')} can't say which extension ${unknown.length > 1 ? 'they are' : 'it is'} until reloaded)` : '';
   return Object.assign(
     new Error(
-      `${cut}. Chrome does that to every BrowserBear session when its "started debugging this browser" bar can't stay up: a tab that already shows a bar with the same words (another extension named "${extensionName(p)}" debugging it, in any profile), or someone clicking the bar's Cancel. The page itself is fine: try again shortly, and if it lasts, look at chrome://extensions in each profile for a second BrowserBear${unsure}`,
+      `${cut}. Chrome does that to every BrowserBear session when its "started debugging this browser" bar can't stay up: a window whose tab in front is the New Tab page (none is in front just now in the profiles BrowserBear can see), a tab that already shows a bar with the same words (another extension named "${extensionName(p)}" debugging it, in any profile), or someone clicking the bar's Cancel. The page itself is fine: try again shortly, and if it lasts, look at chrome://extensions in each profile for a second BrowserBear${unsure}`,
     ),
     { cutOff: true },
   );

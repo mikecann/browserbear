@@ -74,6 +74,26 @@ test('a cut-off that lasts is named, and open --id still prints only the id', as
   assert.ok(Date.now() - again < 1_400, `read took ${Date.now() - again} ms`);
 });
 
+// One of the user's own windows with the New Tab page in front cut off every
+// attach in its profile until another of its tabs was brought forward (2 Dec 2026).
+test('a cut-off names a window with the New Tab page in front, and how to clear it', async (t) => {
+  const page = fakePage(60_000);
+  const userTabs = [
+    tab,
+    { tabId: 20, windowId: 7, url: 'https://mail.example/', title: 'Inbox', active: false },
+    { tabId: 21, windowId: 7, url: 'https://docs.example/', title: 'Quarterly plan', active: false },
+    { tabId: 22, windowId: 7, url: 'chrome://newtab/', title: 'New Tab', active: true },
+  ];
+  const onOp = (msg) => (msg.op === 'tabs' ? userTabs : page.onOp(msg));
+  const bear = await startBear(t, onOp, { BROWSERBEAR_CUT_OFF_WAIT_MS: '1000' });
+  page.set(bear);
+  const e = await bear.browserbear('read', '9').then(() => null, (err) => err.stderr || err.message);
+  assert.match(e, /kept cutting BrowserBear's debugger off from tab 9/);
+  assert.match(e, /New Tab page \(chrome:\/\/newtab\/\) as its tab in front: window 7 in .*its other tabs: "Inbox", "Quarterly plan"/);
+  assert.match(e, /Switch that window to any of its other tabs/);
+  assert.doesNotMatch(e, /second BrowserBear/);
+});
+
 // Another profile's copy of the extension, into the same service.
 function addHost(t, env, hello) {
   const host = spawn(process.execPath, [path.join(root, 'host', 'browserbear-host.mjs'), 'chrome-extension://y/'], { env });

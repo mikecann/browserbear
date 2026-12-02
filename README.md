@@ -80,7 +80,9 @@ browserbear CLI (or Threadbear)
   two copies named the same (the Web Store's in one profile, unpacked in the others)
   cut each other off: while one is debugging a tab, every read in the other's profiles
   fails with canceled_by_user. Such a cut-off names the other copy, and `profiles` lists
-  copies that clash.
+  copies that clash. The bar can't show on the New Tab page either: a window of yours
+  with chrome://newtab/ as its tab in front cuts BrowserBear off the same way, and the
+  error names that window (by its other tabs) so you can switch it to another tab.
 - `type` into a code split across one-character boxes fills the row one character per
   box, leaving out spaces and dashes, and reads it back.
 - `type` reads the field back. If inserted text changed nothing after a couple of
