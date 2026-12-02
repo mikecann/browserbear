@@ -1086,12 +1086,14 @@ async function blankExtensionFrames(tabId, { blank = true } = {}) {
 }
 
 // Whether another extension's frame in the tab may be cleared to get the
-// debugger in (see ops.cdp). Unknown means no: a user's page is left as it is.
+// debugger in (see ops.cdp). Without a word from the service, only in
+// BrowserBear's window: a user's page is left as it is. Not by handedOff,
+// which keeps a tab after its handoff has finished; the service knows that.
 async function mayClearFrames(tabId, frames) {
   if (frames === 'clear' || frames === 'keep') return frames === 'clear';
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  const { bearWindow, handedOff = [] } = await chrome.storage.session.get(['bearWindow', 'handedOff']);
-  return !!tab && bearWindow != null && tab.windowId === bearWindow && !handedOff.includes(tabId);
+  const { bearWindow } = await chrome.storage.session.get('bearWindow');
+  return !!tab && bearWindow != null && tab.windowId === bearWindow;
 }
 
 function forgetFrames(tabId) {
@@ -1105,7 +1107,9 @@ async function detach(tabId) {
   clearTimeout(attached.get(tabId));
   // Our own detach ends a cast without an onDetach.
   if (casting.delete(tabId)) showMarkSoon(tabId);
-  if (!attached.delete(tabId)) return;
+  attached.delete(tabId);
+  // Even when not remembered: a worker restarted since attaching forgets, and
+  // release then left Chrome's bar up. Detaching a tab we're not on just fails.
   await chrome.debugger.detach({ tabId }).catch(() => {});
 }
 

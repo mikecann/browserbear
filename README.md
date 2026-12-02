@@ -109,11 +109,14 @@ browserbear CLI (or Threadbear)
   whose document is shut to us counts too. Only in a tab the agent is working in (its
   own in BrowserBear's window, or one lent with `claim`): in one handed to the user, or
   theirs, the frame may be a prompt they're answering. On 2 Dec 2026 Stripe's "Create
-  key" asked for a passkey in Mike's handed tab, 1Password's prompt for it cut the
-  debugger off, the agent's next look blanked it, and Stripe waited on a prompt nobody
-  could see. There the command fails and says why instead, and when the extension does
-  clear one, the agent is told, since a prompt its own click brought up may have gone
-  with it. Chrome's debugger itself doesn't hide its passkey sheet: attached, with
+  key" asked for a passkey in Mike's handed tab and waited on a prompt nobody could see
+  until the page was reloaded. Another extension's frame cut the debugger off seconds
+  after the click, so most likely 1Password's passkey prompt came up and the agent's
+  next look blanked it (not seen directly). There the command now fails and says why
+  instead, and when the extension does clear one, the agent is told, since a prompt
+  its own click brought up may have gone with it. Extensions older than 0.3.16 ignore
+  the service's word, so debugger commands on a tab handed to the user are refused in
+  those profiles unless they're given `--user-tab`. Chrome's debugger itself doesn't hide its passkey sheet: attached, with
   `Page.enable` and focus emulation on and the click sent through `Input`, Chrome 158
   still showed "Use a saved passkey".
 - Cross-origin iframes (Google payments, Stripe, reCAPTCHA) run in their own process,

@@ -16,6 +16,7 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
   const cdp = [];
   const detached = [];
   let clearOnce = false;
+  let clearThenFail = false;
   const { env, fromExtension } = await startBear(t, ({ op, args }) => {
     if (op === 'tabs') {
       return [
@@ -32,6 +33,11 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
         clearOnce = false;
         fromExtension({ type: 'event', event: 'cleared', tabId: args.tabId, ids: ['aeblfdkhhhdcdjpifhhbdiojplfjncoa'] });
       }
+      if (clearThenFail && args.method === 'Runtime.evaluate' && /title/.test(args.params?.expression)) {
+        clearThenFail = false;
+        fromExtension({ type: 'event', event: 'cleared', tabId: args.tabId, ids: ['aeblfdkhhhdcdjpifhhbdiojplfjncoa'] });
+        throw new Error("another extension's frame (aeblfdkhhhdcdjpifhhbdiojplfjncoa) appeared mid-command and Chrome detached BrowserBear. It's cleared now; snap to see whether the command ran");
+      }
       if (args.method === 'Runtime.evaluate') return { result: { type: 'string', value: 'page' } };
       return { nodes: [{ nodeId: '1', role: { value: 'RootWebArea' } }] };
     }
@@ -40,9 +46,9 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
   const run = (...a) => promisify(execFile)(process.execPath, [path.join(root, 'cli.mjs'), ...a], { env });
   const framesSent = (tab) => [...new Set(cdp.filter(([id]) => id === tab).map(([, , f]) => f ?? null))];
 
-  // An agent's own tab: the extension decides (BrowserBear's window, not handed).
+  // An agent's own tab: its frames may be cleared.
   const plain = await run('eval', '5', 'document.title');
-  assert.deepEqual(framesSent(5), [null]);
+  assert.deepEqual(framesSent(5), ['clear']);
   assert.equal(plain.stderr, '');
   // When it had to clear one to get in, the agent hears of it, and what to do
   // if that was a prompt the page waits on.
@@ -50,6 +56,13 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
   const cleared = await run('eval', '5', 'document.title');
   assert.match(cleared.stderr, /note: another extension's frame \(aeblfdkhhhdcdjpifhhbdiojplfjncoa\) was in tab 5 .*cleared it.*passkey.*reload it.*handoff 5 --wait/);
   assert.equal((await run('eval', '5', 'document.title')).stderr, '', 'only the command it happened in');
+  // A frame that came mid-command fails it, and the note still comes.
+  clearThenFail = true;
+  await assert.rejects(run('eval', '5', 'document.title'), (e) => {
+    assert.match(e.stderr, /note: another extension's frame .* was in tab 5 .*passkey/);
+    assert.match(e.stderr, /appeared mid-command/);
+    return true;
+  });
 
   // Mike's tab, lent with claim: the agent's to clear frames in.
   await run('claim', '4');
@@ -69,4 +82,18 @@ test('frames are kept in handed tabs, release detaches, and looking at a handed 
   // release lets go of the debugger now, not when it's been idle 30 s.
   assert.match((await run('release', '4')).stdout, /let go of tab 4; its marks are off and BrowserBear's debugger has let go of it/);
   assert.deepEqual(detached, [4]);
+
+  // An extension too old to keep frames would clear the user's prompt, so a
+  // handed tab is off limits to the debugger there, unless they've finished.
+  fromExtension({ type: 'hello', instance: 'inst-1', email: 'me@example.com', version: '0.3.8' });
+  await new Promise((r) => setTimeout(r, 300));
+  cdp.length = 0;
+  await assert.rejects(run('eval', '4', 'document.title'), (e) => {
+    assert.match(e.stderr, /tab 4 is handed to the user, and .*BrowserBear extension \(0\.3\.8\) is too old to leave their password manager alone there.*handoff 4 --wait.*--user-tab/);
+    return true;
+  });
+  assert.deepEqual(cdp, []);
+  assert.equal((await run('eval', '4', 'document.title', '--user-tab')).stdout.trim(), 'page');
+  // Not the agent's own tabs.
+  assert.equal((await run('eval', '5', 'document.title')).stdout.trim(), 'page');
 });

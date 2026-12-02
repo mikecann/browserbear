@@ -55,11 +55,16 @@ const handed = new Set((() => {
 })());
 // Whether the extension may clear another extension's frame (a password
 // manager's menu) that keeps the debugger out of a tab. Never in one handed to
-// the user: there it may be a prompt they're answering, like the passkey
-// 1Password asked for in Stripe on 2 Dec 2026, which clearing left Stripe
-// waiting on for good. Yes in one of theirs lent with claim; otherwise the
-// extension decides (an agent's tab in BrowserBear's window, not the user's).
-const framesFor = (tabId) => (handed.has(tabId) ? 'keep' : claimed.has(tabId) ? 'clear' : undefined);
+// the user: there it may be a prompt they're answering, most likely the
+// passkey prompt 1Password showed in Stripe on 2 Dec 2026, which clearing
+// left Stripe waiting on for good. Yes in one of theirs lent with claim;
+// otherwise the extension decides by window (BrowserBear's is the agent's).
+const framesFor = (tabId) => (handed.has(tabId) ? 'keep' : claimed.has(tabId) || agentNow.has(tabId) ? 'clear' : undefined);
+// Tabs the last whose() found the agent's: BrowserBear's window, and popups
+// an agent's page opened, which are in windows of their own.
+const agentNow = new Set();
+// Extensions before this ignore frames and clear them anywhere.
+const KEEPS_FRAMES = '0.3.16';
 const setHanded = (tabId, on) => {
   if (handed.has(tabId) === on) return;
   on ? handed.add(tabId) : handed.delete(tabId);
@@ -3486,6 +3491,8 @@ const commands = {
       throw e;
     });
     if (!t) return commands.handoff({ tab, thread, wait });
+    // The extension detached from it, which ended focus emulation there too.
+    emulated.delete(tabId);
     marks.handedOff(tabId, thread);
     // It's the user's now: no more pulling it forward for real clicks.
     bearTabs.delete(tabId);
@@ -3613,6 +3620,14 @@ const commands = {
 // instance -> the other copy's instance, both ways.
 const twins = new Map();
 const versionOf = (v) => String(v || '').split('.').map((n) => Number(n));
+// Whether an extension's version is before min. One that doesn't say counts as
+// before (versions came in 0.1); one that isn't numbers (a test's) doesn't.
+function olderThan(v, min) {
+  const [x, y] = [versionOf(v), versionOf(min)];
+  if (x.some(isNaN)) return false;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+}
 function newer(a, b) {
   const [x, y] = [versionOf(a.version), versionOf(b.version)];
   if (x.some(isNaN) || y.some(isNaN)) return null;
@@ -3671,6 +3686,9 @@ function onHostMessage(profile, msg) {
     if (msg.event === 'mark' && msg.action === 'release') {
       claimed.delete(msg.tabId);
       marks.release(msg.tabId);
+      // Like release: the debugger goes now, not when it's been idle 30 s.
+      call(profile, 'detach', { tabId: msg.tabId }, PROBE_MS).catch(() => {});
+      emulated.delete(msg.tabId);
     }
     if (msg.event === 'mark' && msg.action === 'done') marks.clickedDone(msg.tabId);
     return;
@@ -3680,8 +3698,11 @@ function onHostMessage(profile, msg) {
   profile.pending.delete(msg.id);
   clearTimeout(waiter.timer);
   if (msg.ok) waiter.resolve(msg.result);
-  else waiter.reject(new Error(msg.error));
+  // A frame the extension left in a user's tab keeps it out until they're
+  // done, so the waits that retry stop at once (refused), saying why.
+  else waiter.reject(Object.assign(new Error(msg.error), KEPT_OUT.test(msg.error) ? { refused: true } : {}));
 }
+const KEPT_OUT = /is open in tab \d+, which is the user's to work in/;
 
 let busy = 0; // client commands in flight, so a restart waits for them
 
@@ -3848,6 +3869,17 @@ const answer = (conn, msg) =>
 async function onClientMessage(conn, msg) {
   const fn = commands[msg.cmd];
   let using = null; // the tab this command works in, for its marks
+  let note;
+  // A frame the extension cleared on its way in, from the wake before the
+  // command on: errors get the note too, as one that appeared mid-command fails.
+  const started = Date.now();
+  const withCleared = (n) => {
+    const tab = Number(msg.args?.tab);
+    const cleared = Number.isInteger(tab) && tabState.has(tab) && state(tab).cleared;
+    if (!cleared || cleared.at < started) return n;
+    state(tab).cleared = null; // told once
+    return [n, clearedNote(tab, cleared.ids)].filter(Boolean).join('\nbrowserbear: ');
+  };
   busy++;
   try {
     if (['panelStill', 'panelShow', 'panelAttach', 'panelCdp', 'panelWindow', 'panelResume', 'panelShowChrome'].includes(msg.cmd)) {
@@ -3864,6 +3896,18 @@ async function onClientMessage(conn, msg) {
     let owner = null;
     if (typeof args.tab === 'number' && (USES[msg.cmd] || msg.cmd === 'close')) {
       owner = await whose(args.tab);
+      if (owner.who === 'agent') agentNow.add(args.tab);
+      else agentNow.delete(args.tab);
+      // An extension too old to leave frames alone would clear a prompt the user
+      // is answering there, and a passkey prompt cleared never comes back. First,
+      // as unlessAgents below can attach; a handed tab has no emulation to turn
+      // off, as handoff detached from it.
+      if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd) && !args.userTab && owner?.p && owner.p.instance !== AGENT_INSTANCE && olderThan(owner.p.version, KEEPS_FRAMES)) {
+        throw new Error(
+          `tab ${args.tab} is handed to the user, and ${describe(owner.p)}'s BrowserBear extension (${owner.p.version || 'an old one'}) is too old to leave their password manager alone there: if a prompt of theirs is up (1Password asking for a passkey, say), getting the debugger in would clear it, and the page would wait on it for good. ` +
+            `To wait for them to finish: browserbear handoff ${args.tab} --wait, which doesn't use the debugger. If they've finished and you need to carry on in it, add --user-tab. Updating the extension (browserbear reload, for an unpacked one) lifts this`,
+        );
+      }
       // Before any refusal below: a tab that's become the user's loses the
       // emulation even when the command on it is refused (Codex's review).
       await unlessAgents(args.tab, owner);
@@ -3905,7 +3949,6 @@ async function onClientMessage(conn, msg) {
     // Counted before the first check, so a fill during it is caught too.
     const fillsBefore = fillCount.get(args.tab);
     await refuseIfFilled();
-    let note;
     if (typeof args.tab === 'number' && WAKES.has(msg.cmd)) {
       if (await wake(args.tab, { draw: LOOKS_FIRST.has(msg.cmd), owner })) note = hiddenNote(args.tab);
     } else if (typeof args.tab === 'number' && msg.cmd === 'goto' && owner && agentsNow(owner)) {
@@ -3917,17 +3960,15 @@ async function onClientMessage(conn, msg) {
     // An agent watching a handed tab with eval every few seconds kept the
     // debugger on Stripe's for ten minutes while Mike was to make a key there
     // (2 Dec 2026). handoff --wait watches without it.
-    if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd)) note = [note, handedNote(args.tab)].filter(Boolean).join('\nbrowserbear: ');
-    const started = Date.now();
+    if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd) && owner?.p?.instance !== AGENT_INSTANCE) note = [note, handedNote(args.tab)].filter(Boolean).join('\nbrowserbear: ');
     const result = await fn(args).then((r) => ({ r }), (e) => ({ e }));
-    const cleared = typeof args.tab === 'number' && state(args.tab).cleared;
-    if (cleared && cleared.at >= started) note = [note, clearedNote(args.tab, cleared.ids)].filter(Boolean).join('\nbrowserbear: ');
+    note = withCleared(note);
     if (readsBack && fillCount.get(args.tab) !== fillsBefore) throw new Error(`${msg.cmd} in tab ${args.tab} ran while 1Password fill was signing in there, so what it read is withheld. Run it again`);
     await refuseIfFilled();
     if (result.e) throw result.e;
     await answer(conn, { id: msg.id, ok: true, result: msg.cmd === 'secret' ? result.r : redact(result.r), note });
   } catch (e) {
-    await answer(conn, { id: msg.id, ok: false, error: redact(e.message) });
+    await answer(conn, { id: msg.id, ok: false, error: redact(e.message), note: withCleared(note) });
   } finally {
     busy--;
     if (using !== null) marks.end(using);

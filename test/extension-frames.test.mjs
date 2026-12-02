@@ -69,8 +69,9 @@ test("another extension's frame doesn't lock BrowserBear out of the tab", { skip
   await inWorker(`chrome.tabs.get(${agents}).then((t) => chrome.storage.session.set({ bearWindow: t.windowId }))`);
   assert.equal(await cdp(agents, 'document.title', null), 'Address');
   assert.match(await inWorker(nosyFrame.replace('TAB', agents)), /^about:blank none$/);
-  // Until it's handed over.
-  const handedTab = await inWorker(`chrome.storage.session.get('bearWindow').then(({ bearWindow }) => chrome.tabs.create({ windowId: bearWindow, url: ${JSON.stringify(`${url}?now`)} })).then((t) => new Promise((r) => setTimeout(() => r(t.id), 2000)))`);
-  await inWorker(`chrome.storage.session.set({ handedOff: [${handedTab}] })`);
-  await assert.rejects(cdp(handedTab, 'document.title', null), /which is the user's to work in/);
+  // The service's word wins: a tab handed over that stayed in BrowserBear's
+  // window (a popup, or the Browser panel's) is kept.
+  const handedTab = await userTab(`${url}?now`);
+  await inWorker(`chrome.tabs.get(${handedTab}).then((t) => chrome.storage.session.set({ bearWindow: t.windowId }))`);
+  await assert.rejects(cdp(handedTab, 'document.title', 'keep'), /which is the user's to work in/);
 });
