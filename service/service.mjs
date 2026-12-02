@@ -794,7 +794,8 @@ async function whileCutOff(p, tabId, attempt) {
   for (let until = Date.now() + wait, pause = 500; ; pause = Math.min(pause * 2, 2_000)) {
     try {
       const result = await attempt();
-      s.gaveUpAt = null;
+      // A later failure of another kind isn't this cut-off.
+      s.gaveUpAt = s.cutOffAt = null;
       return result;
     } catch (e) {
       if (!CUT_OFF.test(e.message)) throw e;
@@ -815,24 +816,28 @@ const extensionName = (p) => p.extensionName || 'BrowserBear';
 
 // Other copies of BrowserBear connected from this Chrome whose debugging bar
 // has the same words as p's, so only one of them can be debugging at a time
-// (see CUT_OFF). A different copy: another extension id, or, for copies that
-// don't say theirs, another version.
+// (see CUT_OFF): another extension id, named the same. Ids come from the host
+// (Chrome tells it the caller's origin); without both, it can't be told.
 function rivalCopies(p) {
-  if (!p || p.instance === AGENT_INSTANCE) return [];
-  const differ = (q) => (p.extensionId && q.extensionId ? p.extensionId !== q.extensionId : p.version !== q.version);
-  return [...profiles.values()].filter((q) => q !== p && q.instance !== AGENT_INSTANCE && extensionName(q) === extensionName(p) && differ(q));
+  if (!p?.extensionId || p.instance === AGENT_INSTANCE) return [];
+  return [...profiles.values()].filter((q) => q !== p && q.instance !== AGENT_INSTANCE && q.extensionId && q.extensionId !== p.extensionId && extensionName(q) === extensionName(p));
 }
 
 const copyLine = (q) => `${q.version} in ${describe(q)}`;
 
-// Which copy to take out: the older, where that's clear. An unpacked copy
-// from before 0.3.15 stops clashing once reloaded, as it then has a name of
-// its own.
+// The unpacked copy's id, from its manifest's key.
+const UNPACKED_ID = 'iljcldkflmlnmfhbllafbbfnchhoccok';
+
+// An unpacked copy from before 0.3.15 stops clashing once reloaded, as it then
+// has a name of its own; otherwise one of them has to go.
 function copyAdvice(p, rivals) {
-  const reload = p.extensionName ? '' : '; or run browserbear reload, which gives an unpacked copy a name of its own';
-  if (rivals.every((q) => newer(p, q) === p)) return `Remove the older copy at chrome://extensions in ${rivals.map(describe).join(' and ')} (load the unpacked one there instead)${reload}`;
-  if (rivals.every((q) => newer(p, q) === q)) return `This profile's copy is the older one: remove it at chrome://extensions in ${describe(p)}${reload}`;
-  return `Keep one copy of BrowserBear across Chrome's profiles: remove the others at chrome://extensions${reload}`;
+  const all = [p, ...rivals];
+  const where = (list) => [...new Set(list.map(describe))].join(' and ');
+  const others = all.filter((q) => q.extensionId !== UNPACKED_ID);
+  if (all.some((q) => q.extensionId === UNPACKED_ID && !q.extensionName)) {
+    return `Run browserbear reload: the unpacked copy then has a name of its own ("BrowserBear (unpacked)") and they stop clashing. Or remove the other copy at chrome://extensions in ${where(others)} and load the unpacked one there instead`;
+  }
+  return `Keep one copy of BrowserBear: remove the other at chrome://extensions in ${where(rivals)}`;
 }
 
 // cutOff: the waits for a page to load or draw stop at this rather than wait
@@ -2968,10 +2973,13 @@ const commands = {
   async profiles() {
     // Two copies of the extension in one profile (see findTwins).
     const pairs = [...twins].filter(([a, b]) => a < b && profiles.has(a) && profiles.has(b)).map(([a, b]) => [profiles.get(a), profiles.get(b)]);
-    // Copies across profiles that clash over the debugging bar (see CUT_OFF).
-    const clash = [...profiles.values()].filter((q) => rivalCopies(q).length);
-    const clashLine = clash.length ? [`(Different copies of BrowserBear with the same name: ${clash.map(copyLine).join(', ')}. While one is debugging a tab Chrome cuts the others off, so reads fail; keep one, unpacked, at chrome://extensions.)`] : [];
-    const withTwins = (list) => [list, ...pairs.map(([a, b]) => `(${describe(a)} has two BrowserBear extensions, ${a.version} and ${b.version}, which each keep their own idea of which tabs are agents'. Remove the older one at chrome://extensions in that profile.)`), ...clashLine].join('\n');
+    // Copies in different profiles that clash over the debugging bar (see
+    // CUT_OFF); a pair in one profile has its own line above.
+    const clashLine = () => {
+      const clash = [...profiles.values()].filter((q) => rivalCopies(q).some((r) => twins.get(q.instance) !== r.instance));
+      return clash.length ? [`(Different copies of BrowserBear with the same name: ${clash.map(copyLine).join(', ')}. While one is debugging a tab Chrome cuts the others off, so reads fail. browserbear reload renames an unpacked copy so it doesn't clash; otherwise keep one at chrome://extensions.)`] : [];
+    };
+    const withTwins = (list) => [list, ...pairs.map(([a, b]) => `(${describe(a)} has two BrowserBear extensions, ${a.version} and ${b.version}, which each keep their own idea of which tabs are agents'. Remove the older one at chrome://extensions in that profile.)`), ...clashLine()].join('\n');
     const connected = [...profiles.values()];
     const known = chromeProfiles();
     if (!known) {

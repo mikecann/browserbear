@@ -18,11 +18,17 @@ const log = (...a) => logFile.write(`${new Date().toISOString()} [${process.pid}
 let sock = null;
 let hello = null; // resent on every reconnect, so a restarted service knows us
 const queue = [];
+// Chrome starts the host with the caller's origin, so even an extension too
+// old to say its id has one: the service tells copies of BrowserBear apart by it.
+const extensionId = /^chrome-extension:\/\/([^/]+)/.exec(process.argv[2] || '')?.[1] || null;
 
 process.stdin.on(
   'data',
   nativeReader((msg) => {
-    if (msg.type === 'hello') hello = msg;
+    if (msg.type === 'hello') {
+      msg = { ...msg, extensionId: msg.extensionId || extensionId };
+      hello = msg;
+    }
     if (sock) sock.write(line(msg));
     else queue.push(msg);
   }),

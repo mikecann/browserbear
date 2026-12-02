@@ -95,14 +95,23 @@ async function withOtherCopy(t, mine) {
   return bear;
 }
 
-test("a cut-off names the other copy of BrowserBear that has the same name, and which to remove", async (t) => {
-  const bear = await withOtherCopy(t, { version: '0.3.13' });
+// The other copy's hello has no id (0.3.8 didn't send one): its host fills it
+// in from the origin Chrome started it with (chrome-extension://y/).
+test("a cut-off names the other copy of BrowserBear that has the same name, and what to do", async (t) => {
+  const bear = await withOtherCopy(t, { version: '0.3.13', extensionId: 'iljcldkflmlnmfhbllafbbfnchhoccok' });
   const e = await bear.browserbear('read', '9').then(() => null, (err) => err.stderr || err.message);
   assert.match(e, /kept cutting BrowserBear's debugger off from tab 9/);
   assert.match(e, /Another copy of BrowserBear is running in this Chrome \(0\.3\.8 in studio@example\.com\)/);
-  assert.match(e, /Remove the older copy at chrome:\/\/extensions in studio@example\.com/);
-  assert.match(e, /browserbear reload/, 'this copy is from before it had a name of its own');
+  assert.match(e, /Run browserbear reload: the unpacked copy then has a name of its own/);
+  assert.match(e, /remove the other copy at chrome:\/\/extensions in studio@example\.com/);
   assert.match(await bear.browserbear('profiles'), /Different copies of BrowserBear with the same name: .*0\.3\.13.*0\.3\.8 in studio@example\.com/);
+});
+
+test('the same extension at two versions (one profile updated before the other) is no clash', async (t) => {
+  const bear = await withOtherCopy(t, { version: '0.3.15', extensionId: 'y', extensionName: 'BrowserBear' });
+  const e = await bear.browserbear('read', '9').then(() => null, (err) => err.stderr || err.message);
+  assert.doesNotMatch(e, /Another copy/);
+  assert.doesNotMatch(await bear.browserbear('profiles'), /Different copies/);
 });
 
 test("an unpacked copy with a name of its own doesn't clash with the store's", async (t) => {
