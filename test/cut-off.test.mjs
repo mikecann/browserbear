@@ -103,7 +103,7 @@ test("a cut-off names the other copy of BrowserBear that has the same name, and 
   assert.match(e, /kept cutting BrowserBear's debugger off from tab 9/);
   assert.match(e, /Another copy of BrowserBear is running in this Chrome \(0\.3\.8 in studio@example\.com\)/);
   assert.match(e, /Run browserbear reload: the unpacked copy then has a name of its own/);
-  assert.match(e, /remove the other copy at chrome:\/\/extensions in studio@example\.com/);
+  assert.match(e, /remove the Web Store.s copy at chrome:\/\/extensions in studio@example\.com and load the unpacked one there/);
   assert.match(await bear.browserbear('profiles'), /Different copies of BrowserBear with the same name: .*0\.3\.13.*0\.3\.8 in studio@example\.com/);
 });
 

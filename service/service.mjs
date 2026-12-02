@@ -833,9 +833,10 @@ const UNPACKED_ID = 'iljcldkflmlnmfhbllafbbfnchhoccok';
 function copyAdvice(p, rivals) {
   const all = [p, ...rivals];
   const where = (list) => [...new Set(list.map(describe))].join(' and ');
-  const others = all.filter((q) => q.extensionId !== UNPACKED_ID);
   if (all.some((q) => q.extensionId === UNPACKED_ID && !q.extensionName)) {
-    return `Run browserbear reload: the unpacked copy then has a name of its own ("BrowserBear (unpacked)") and they stop clashing. Or remove the other copy at chrome://extensions in ${where(others)} and load the unpacked one there instead`;
+    // Every profile on a copy that isn't the unpacked one, not only these.
+    const others = [...profiles.values()].filter((q) => q.instance !== AGENT_INSTANCE && q.extensionId && q.extensionId !== UNPACKED_ID && extensionName(q) === extensionName(p));
+    return `Run browserbear reload: the unpacked copy then has a name of its own ("BrowserBear (unpacked)") and they stop clashing. Or remove the Web Store's copy at chrome://extensions in ${where(others)} and load the unpacked one there instead`;
   }
   return `Keep one copy of BrowserBear: remove the other at chrome://extensions in ${where(rivals)}`;
 }
@@ -857,9 +858,13 @@ function cutOffError(p, tabId, e) {
       { cutOff: true },
     );
   }
+  // Hosts started before they passed on the id (they last until Chrome
+  // closes them) can't be told apart; name them, for the user to look.
+  const unknown = [...profiles.values()].filter((q) => q !== p && q.instance !== AGENT_INSTANCE && !q.extensionId);
+  const unsure = unknown.length ? ` (${unknown.map(copyLine).join(', ')} can't say which extension ${unknown.length > 1 ? 'they are' : 'it is'} until reloaded)` : '';
   return Object.assign(
     new Error(
-      `${cut}. Chrome does that to every BrowserBear session when its "started debugging this browser" bar can't stay up: a tab that already shows a bar with the same words (another extension named "${extensionName(p)}" debugging it, in any profile), or someone clicking the bar's Cancel. The page itself is fine: try again shortly, and if it lasts, look at chrome://extensions in each profile for a second BrowserBear`,
+      `${cut}. Chrome does that to every BrowserBear session when its "started debugging this browser" bar can't stay up: a tab that already shows a bar with the same words (another extension named "${extensionName(p)}" debugging it, in any profile), or someone clicking the bar's Cancel. The page itself is fine: try again shortly, and if it lasts, look at chrome://extensions in each profile for a second BrowserBear${unsure}`,
     ),
     { cutOff: true },
   );
@@ -3600,7 +3605,7 @@ function onHostMessage(profile, msg) {
     if (msg.event === 'dialogClosed') state(msg.tabId).dialog = null; // you answered it yourself
     if (msg.event === 'detached') log('detached', msg.tabId, msg.reason);
     // See send(): what an error after this can say happened.
-    if (msg.event === 'detached' && msg.reason === 'canceled_by_user') state(msg.tabId).cutOffAt = Date.now();
+    if (msg.event === 'detached') state(msg.tabId).cutOffAt = msg.reason === 'canceled_by_user' ? Date.now() : null;
     if (msg.event === 'detached') state(msg.tabId).dialog = null;
     // The buttons on the pill in an agent's tab.
     if (msg.event === 'mark' && msg.action === 'open') marks.open(msg.tabId);
