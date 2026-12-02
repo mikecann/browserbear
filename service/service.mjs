@@ -53,6 +53,13 @@ function agentOnlyOn() {
 const handed = new Set((() => {
   try { return JSON.parse(fs.readFileSync(HANDED, 'utf8')); } catch { return []; }
 })());
+// Whether the extension may clear another extension's frame (a password
+// manager's menu) that keeps the debugger out of a tab. Never in one handed to
+// the user: there it may be a prompt they're answering, like the passkey
+// 1Password asked for in Stripe on 2 Dec 2026, which clearing left Stripe
+// waiting on for good. Yes in one of theirs lent with claim; otherwise the
+// extension decides (an agent's tab in BrowserBear's window, not the user's).
+const framesFor = (tabId) => (handed.has(tabId) ? 'keep' : claimed.has(tabId) ? 'clear' : undefined);
 const setHanded = (tabId, on) => {
   if (handed.has(tabId) === on) return;
   on ? handed.add(tabId) : handed.delete(tabId);
@@ -697,7 +704,7 @@ async function sendToFrame(p, tabId, frame, method, params, timeoutMs) {
       if (!f) f = (await loadFrames(tabId)).get(frame);
       if (!f) throw new Error(`that ref is in a frame tab ${tabId} no longer has; snap ${tabId} for fresh refs`);
       try {
-        return await call(p, 'cdp', { tabId, method, params, sessionId: f.sessionId }, timeoutMs);
+        return await call(p, 'cdp', { tabId, frames: framesFor(tabId), method, params, sessionId: f.sessionId }, timeoutMs);
       } catch (e) {
         // The extension detaches after 30 s idle, which ends the frame's session
         // too; asking for frames again gives the same frame a new one.
@@ -905,13 +912,13 @@ async function cutOffError(p, tabId, e) {
 
 async function sendOnce(p, tabId, method, params, timeoutMs) {
   // Input has its own short wait, where running out means "probably landed".
-  if (method.startsWith('Input.')) return call(p, 'cdp', { tabId, method, params }, timeoutMs);
+  if (method.startsWith('Input.')) return call(p, 'cdp', { tabId, frames: framesFor(tabId), method, params }, timeoutMs);
   // Browser-side recovery must still work when the page's JavaScript is stuck.
   const recovery = /^(Page\.(getNavigationHistory|navigate|handleJavaScriptDialog)$|Emulation\.(clearDeviceMetricsOverride|setFocusEmulationEnabled)$|Target\.getTargetInfo$)/.test(method);
   if (state(tabId).stuck && !recovery) await stillStuck(p, tabId);
   try {
     // timeoutMs too, for the agents' browser, whose own wait is otherwise 30 s.
-    return await call(p, 'cdp', { tabId, method, params, timeoutMs }, timeoutMs);
+    return await call(p, 'cdp', { tabId, frames: framesFor(tabId), method, params, timeoutMs }, timeoutMs);
   } catch (e) {
     if (!e.timedOut) throw e;
     return unstick(p, tabId, method, params, e);
@@ -931,7 +938,7 @@ const LOOKS = /^(Accessibility\.get|DOM\.(get|describe|resolve|querySelector)|Pa
 //    session (detach; the next command attaches again) clears it.
 // Either way the agent hears which, rather than another 20 s timeout.
 async function unstick(p, tabId, method, params, e) {
-  const history = () => call(p, 'cdp', { tabId, method: 'Page.getNavigationHistory', params: {} }, PROBE_MS);
+  const history = () => call(p, 'cdp', { tabId, frames: framesFor(tabId), method: 'Page.getNavigationHistory', params: {} }, PROBE_MS);
   const nav = await history().catch(() => null);
   if (nav) {
     // An eval awaiting a slow promise doesn't hold the page up.
@@ -947,7 +954,7 @@ async function unstick(p, tabId, method, params, e) {
     const url = (await call(p, 'tabs').catch(() => [])).find((t) => t.tabId === tabId)?.url || '';
     throw Object.assign(new Error(`tab ${tabId}'s debugger session is stuck and starting a fresh one didn't help; reopen the page in a new tab: browserbear open ${url || '<url>'}`), { stuck: true });
   }
-  if (LOOKS.test(method)) return call(p, 'cdp', { tabId, method, params }, CDP_WAIT_MS);
+  if (LOOKS.test(method)) return call(p, 'cdp', { tabId, frames: framesFor(tabId), method, params }, CDP_WAIT_MS);
   // It may have run before the session stuck, so it isn't sent again.
   throw new Error(`tab ${tabId}'s debugger session was stuck, so BrowserBear started a fresh one; ${method} may or may not have run, snap to see before trying again`);
 }
@@ -975,7 +982,7 @@ async function stillStuck(p, tabId) {
 }
 
 const pageAnswers = (p, tabId) =>
-  call(p, 'cdp', { tabId, method: 'Runtime.evaluate', params: { expression: '1' } }, PROBE_MS).then(() => true, () => false);
+  call(p, 'cdp', { tabId, frames: framesFor(tabId), method: 'Runtime.evaluate', params: { expression: '1' } }, PROBE_MS).then(() => true, () => false);
 
 // Is the element at (x, y) the one we mean, or something inside it? A dialog
 // still animating in, a toast or a transparent overlay can sit on top, and a
@@ -1249,6 +1256,14 @@ const WAKES = new Set(['secret', 'eval', 'click', 'hover', 'type', 'key', 'uploa
 const LOOKS_FIRST = new Set(['snap', 'read', 'shot']);
 const hiddenNote = (tabId) =>
   `note: tab ${tabId} is hidden (behind another tab or window), so Chrome slows its timers and pages that draw on them (YouTube Studio's analytics) can take a minute to fill in. It's one of the user's own tabs, so BrowserBear doesn't make it think it's in front; browserbear show ${tabId} brings it forward in its window.`;
+
+// The commands that attach the debugger to a tab.
+const DEBUGS = new Set([...WAKES, 'cdp', 'goto', 'dialog', 'fill']);
+const handedNote = (tabId) =>
+  `note: tab ${tabId} is handed to the user, and this attached BrowserBear's debugger to it while they may be working there: Chrome's "started debugging" bar comes up, and their password manager's prompts (a passkey, say) cut it off. To wait for them to finish, browserbear handoff ${tabId} --wait watches without it; browserbear release ${tabId} lets go of it now.`;
+
+const clearedNote = (tabId, ids) =>
+  `note: another extension's frame (${ids.join(', ')}) was in tab ${tabId} and kept the debugger out, so BrowserBear cleared it to get in. That's a password manager's menu, usually. If it was a prompt the page was waiting on (1Password asking for a passkey, say), the page now waits for good: reload it, and leave that step to the user with browserbear handoff ${tabId} --wait before anything clicks it.`;
 
 // Loaded isn't drawn: an app like YouTube Studio fetches and draws its
 // reports for another 2-3 s after readyState is complete, and a read straight
@@ -3576,10 +3591,15 @@ const commands = {
   // Takes BrowserBear's marks off a tab and lets go of it, as the pill's ✕
   // does: for one of the user's tabs an agent has finished with.
   async release({ tab }) {
-    await ownerOf(tab);
+    const p = await ownerOf(tab);
     claimed.delete(tab);
     await marks.release(tab);
-    return `let go of tab ${tab}; its marks are off`;
+    // Let go of the debugger too, rather than in 30 s when it's idle: the user
+    // may be about to use the tab, and while BrowserBear is attached their
+    // password manager's prompts there cut it off. Focus emulation goes with it.
+    await call(p, 'detach', { tabId: tab }, PROBE_MS).catch(() => {});
+    emulated.delete(tab);
+    return `let go of tab ${tab}; its marks are off and BrowserBear's debugger has let go of it`;
   },
 };
 
@@ -3637,6 +3657,10 @@ function onHostMessage(profile, msg) {
     }
     if (msg.event === 'dialogClosed') state(msg.tabId).dialog = null; // you answered it yourself
     if (msg.event === 'detached') log('detached', msg.tabId, msg.reason);
+    if (msg.event === 'cleared') {
+      log('cleared frames', msg.tabId, msg.ids);
+      state(msg.tabId).cleared = { ids: msg.ids, at: Date.now() };
+    }
     // See send(): what an error after this can say happened.
     if (msg.event === 'detached') state(msg.tabId).cutOffAt = msg.reason === 'canceled_by_user' ? Date.now() : null;
     if (msg.event === 'detached') state(msg.tabId).dialog = null;
@@ -3890,7 +3914,14 @@ async function onClientMessage(conn, msg) {
       // would wait 20 s on it and then block the navigation (Codex's review).
       await emulateFocus(args.tab).catch(() => {});
     }
+    // An agent watching a handed tab with eval every few seconds kept the
+    // debugger on Stripe's for ten minutes while Mike was to make a key there
+    // (2 Dec 2026). handoff --wait watches without it.
+    if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd)) note = [note, handedNote(args.tab)].filter(Boolean).join('\nbrowserbear: ');
+    const started = Date.now();
     const result = await fn(args).then((r) => ({ r }), (e) => ({ e }));
+    const cleared = typeof args.tab === 'number' && state(args.tab).cleared;
+    if (cleared && cleared.at >= started) note = [note, clearedNote(args.tab, cleared.ids)].filter(Boolean).join('\nbrowserbear: ');
     if (readsBack && fillCount.get(args.tab) !== fillsBefore) throw new Error(`${msg.cmd} in tab ${args.tab} ran while 1Password fill was signing in there, so what it read is withheld. Run it again`);
     await refuseIfFilled();
     if (result.e) throw result.e;

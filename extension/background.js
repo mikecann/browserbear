@@ -360,7 +360,11 @@ const ops = {
     return tabInfo(tab);
   },
 
-  async cdp({ tabId, method, params, sessionId }) {
+  // frames: 'clear' or 'keep' says whether another extension's frame that
+  // locks the debugger out may be cleared (see blankExtensionFrames). The
+  // service says, as only it knows a tab lent with claim or handed over;
+  // without a word, only one of BrowserBear's own window's that isn't handed over.
+  async cdp({ tabId, method, params, sessionId, frames }) {
     // A screencast shows the page as it draws, so the pill stays out of it
     // for as long as the cast runs, not just around one command.
     if (method === 'Page.startScreencast') { casting.add(tabId); await hideMark(tabId); }
@@ -377,7 +381,25 @@ const ops = {
       // debugger near a tab that has one: it cut us off when the frame came
       // (1Password's menu on focusing an address field, passport.service.gov.uk,
       // 30 Oct), and refuses to attach again while it's there.
+      // Not in a tab that's the user's to act in: there the frame may be what
+      // they're answering. On 2 Dec 2026 Stripe's "Create key" asked for a
+      // passkey in Mike's own tab, handed to him; 1Password's prompt for it
+      // cut the debugger off, the agent's next look cleared it, and Stripe
+      // waited on a prompt nobody could see until he reloaded the page.
+      if (!(await mayClearFrames(tabId, frames))) {
+        const there = await blankExtensionFrames(tabId, { blank: false });
+        if (!refused && !there.length) throw e;
+        const what = there.length ? `another extension's frame (${there.join(', ')})` : "another extension's frame";
+        throw new Error(
+          `${what} is open in tab ${tabId}, which is the user's to work in: their password manager's menu, or a prompt waiting on them (a passkey, or unlocking it with Touch ID). ` +
+            `Chrome keeps BrowserBear's debugger out while it's there, and BrowserBear leaves it alone rather than clear it from under them${refused ? '' : `, so whether ${method} ran isn't known`}. ` +
+            `The page itself is fine: once they've finished it goes; browserbear handoff ${tabId} --wait waits for that without the debugger`,
+        );
+      }
       const blocking = await blankExtensionFrames(tabId);
+      // So the agent hears of it: a frame its own click brought up may have been
+      // a prompt the page now waits on for good (a passkey, say).
+      if (blocking.length) post({ type: 'event', event: 'cleared', tabId, ids: blocking });
       // A detach with no such frame is the tab closing or the like.
       if (!refused && !blocking.length) throw e;
       const who = `another extension's frame (${blocking.join(', ')}; a password manager's menu, usually)`;
@@ -1022,12 +1044,13 @@ async function attach(tabId) {
 // and says whose they were. Blanking rather than removing, so the extension
 // that put one there is less likely to notice and make another. Frames inside
 // closed shadow roots (1Password's) count too: chrome.dom can see into those.
-async function blankExtensionFrames(tabId) {
+// With blank: false it only names them.
+async function blankExtensionFrames(tabId, { blank = true } = {}) {
   const results = await chrome.scripting
     .executeScript({
       target: { tabId, allFrames: true },
-      args: [chrome.runtime.id],
-      func: (self) => {
+      args: [chrome.runtime.id, blank],
+      func: (self, blank) => {
         const ids = [];
         // chrome.dom throws on anything that isn't an HTML element, and one
         // svg on the page would then lose the whole scan, leaving the tab
@@ -1045,6 +1068,7 @@ async function blankExtensionFrames(tabId) {
             const moved = el.tagName === 'IFRAME' && /^(about:blank)?$/.test(el.src) && el.contentDocument === null;
             if (m ? m[1] === self : !moved) continue;
             ids.push(m ? m[1] : 'a frame hiding its address');
+            if (!blank) continue;
             el.style.setProperty('display', 'none', 'important');
             if (el.tagName === 'OBJECT') el.data = 'about:blank';
             else el.src = 'about:blank';
@@ -1057,8 +1081,17 @@ async function blankExtensionFrames(tabId) {
     .catch(() => []);
   const ids = [...new Set(results.flatMap((r) => r.result || []))];
   // Give the blanked frames a moment to actually navigate away.
-  if (ids.length) await new Promise((r) => setTimeout(r, 200));
+  if (blank && ids.length) await new Promise((r) => setTimeout(r, 200));
   return ids;
+}
+
+// Whether another extension's frame in the tab may be cleared to get the
+// debugger in (see ops.cdp). Unknown means no: a user's page is left as it is.
+async function mayClearFrames(tabId, frames) {
+  if (frames === 'clear' || frames === 'keep') return frames === 'clear';
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const { bearWindow, handedOff = [] } = await chrome.storage.session.get(['bearWindow', 'handedOff']);
+  return !!tab && bearWindow != null && tab.windowId === bearWindow && !handedOff.includes(tabId);
 }
 
 function forgetFrames(tabId) {

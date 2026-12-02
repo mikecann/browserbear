@@ -106,7 +106,16 @@ browserbear CLI (or Threadbear)
   `chrome.dom.openOrClosedShadowRoot` throws on non-HTML elements like `<svg>`, so call
   it on HTML elements only. A frame can also say `about:blank` and then send itself to
   its extension's page (1Password's sign-on frame), so an iframe that says blank but
-  whose document is shut to us counts too.
+  whose document is shut to us counts too. Only in a tab the agent is working in (its
+  own in BrowserBear's window, or one lent with `claim`): in one handed to the user, or
+  theirs, the frame may be a prompt they're answering. On 2 Dec 2026 Stripe's "Create
+  key" asked for a passkey in Mike's handed tab, 1Password's prompt for it cut the
+  debugger off, the agent's next look blanked it, and Stripe waited on a prompt nobody
+  could see. There the command fails and says why instead, and when the extension does
+  clear one, the agent is told, since a prompt its own click brought up may have gone
+  with it. Chrome's debugger itself doesn't hide its passkey sheet: attached, with
+  `Page.enable` and focus emulation on and the click sent through `Input`, Chrome 158
+  still showed "Use a saved passkey".
 - Cross-origin iframes (Google payments, Stripe, reCAPTCHA) run in their own process,
   out of reach of the tab's debugger session. The extension and the agents' browser
   attach to each one as a child session (`Target.setAutoAttach`), and the service
@@ -238,7 +247,9 @@ may be halfway through something there. `tabs` marks yours `(the user's)`, and
 `open --id` prints just the new tab's id, so an agent never has to find its tab
 again by grepping for its address. Grepping is how one closed Mike's X tab while he
 was replying to his launch post, since he had the same page open. `release` takes
-the marks off a tab and lets go of it.
+the marks off a tab and lets go of it, debugger and all, rather than 30 s later. Any
+command on a tab handed to the user says on stderr that it attached the debugger
+there; `handoff --wait` watches without it.
 
 With `--wait`, you don't have to go back and tell the agent you've finished. It
 waits (run it as a background task) until the tab has left the page it was handed

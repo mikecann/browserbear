@@ -91,7 +91,7 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
                                                 2 if they closed the tab, 124 at the timeout
                                                 (default 20 minutes; run it again to keep waiting).
   browserbear close <tab> [--user-tab]          only closes a tab an agent opened, unless --user-tab
-  browserbear release <tab>                     take BrowserBear's marks off a tab and let go of it
+  browserbear release <tab>                     take BrowserBear's marks and debugger off a tab
 
 The user's own tabs (ones no agent opened) can be looked at with snap, read, shot, eval, download and
 secret. click, hover, type, key, goto, upload and dialog need claim first, or --user-tab, and only when the
