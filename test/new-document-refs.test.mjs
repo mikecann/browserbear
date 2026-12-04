@@ -52,4 +52,12 @@ test("a ref from the last document is unknown on the next, not one of the new pa
   assert.match(err || '', /unknown ref/);
   const { result } = await cdp('Runtime.evaluate', { expression: 'window.hits || 0' });
   assert.equal(result.value, 0, "a button on the new page was clicked by the old page's ref");
+
+  // And when the page moved on by itself, with no look since.
+  const fresh = (await browserbear('snap', '1', '--full')).match(/(e\d+) button "B 7"/)[1];
+  await cdp('Page.navigate', { url: a });
+  await loaded(a);
+  assert.match(await browserbear('click', '1', fresh).then(() => '', (e) => e.stderr), /has since left; snap 1/);
+  const after = await cdp('Runtime.evaluate', { expression: 'window.hits || 0' });
+  assert.equal(after.result.value, 0, "a button on the page it went to was clicked by the last page's ref");
 });

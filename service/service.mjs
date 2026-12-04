@@ -672,7 +672,7 @@ async function cdp(tabId, method, params, timeoutMs = CDP_WAIT_MS, frame = null)
   } catch (e) {
     // A ref from before the tab went to another page, which Chrome only
     // reports as "Node with given id does not belong to the document".
-    if (/does not belong to the document|No node with given id|Could not find node with given id/.test(e.message)) {
+    if (/does not belong to the document|No node with given id|Could not find node with given id|No node found for given backend id/.test(e.message)) {
       throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
     }
     // The extension turns this into its own wording once it has tried clearing
@@ -1087,9 +1087,22 @@ async function scriptClick(tabId, backendNodeId) {
 // it means "probably done, look before retrying", not an error.
 const INPUT_WAIT_MS = 8_000;
 
+// The main frame's document, by its loader: new for every page, unlike node
+// ids (see snapshot). Null if it can't be asked.
+const docOf = (tabId) => cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r.frameTree.frame.loaderId, () => null);
+
 async function nodeFor(tabId, ref) {
-  const backendNodeId = state(tabId).refs.node(ref);
+  const s = state(tabId);
+  const backendNodeId = s.refs.node(ref);
   if (!backendNodeId) throw new Error(`unknown ref ${ref} in tab ${tabId}; take a snapshot first`);
+  // The page went somewhere by itself since the last look: the ref may now
+  // name another element of the new page, so it isn't used.
+  const doc = s.doc && (await docOf(tabId));
+  if (doc && doc !== s.doc) {
+    s.refs.forget();
+    s.doc = doc;
+    throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
+  }
   return backendNodeId;
 }
 
@@ -1482,7 +1495,7 @@ async function snapshot(tabId, { full = false } = {}) {
     fileInputs(tabId),
     frameTrees(tabId),
     clickables(tabId),
-    cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r.frameTree.frame.loaderId, () => null),
+    docOf(tabId),
   ]);
   const masked = (await stillFilled(tabId)) || undefined;
   // Each cross-origin iframe's controls go where the iframe is in its parent,
