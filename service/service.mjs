@@ -1650,6 +1650,8 @@ function forgetTab(tabId) {
   emulated.delete(tabId);
   goneLooks.delete(tabId);
   seen.taken.delete(tabId);
+  // A handoff under way on it puts back nothing when it's refused.
+  handoffsOut.delete(tabId);
   setHanded(tabId, false);
 }
 
@@ -1674,26 +1676,40 @@ async function forgetIfSure(tabId) {
 // Given the tab about to be acted in, a claim or handoff taken in another
 // profile goes too: the number is another tab's now, as profiles share
 // Chrome's numbering.
+// True if it forgot tabId.
 async function sinceRestart(p, tabId) {
+  const forgot = new Set();
+  const forget = (id, why) => {
+    log(`forgetting tab ${id}: claimed or handed ${why}`);
+    if (handed.has(id)) restartedAway.add(id);
+    forgetTab(id);
+    forgot.add(id);
+  };
   const taken = seen.taken.get(tabId);
-  if (taken?.instance && taken.instance !== p.instance && p.instance !== AGENT_INSTANCE && taken.instance !== AGENT_INSTANCE) {
-    log(`forgetting tab ${tabId}: claimed or handed in ${taken.instance}, but it's in ${describe(p)} now`);
-    if (handed.has(tabId)) restartedAway.add(tabId);
-    forgetTab(tabId);
+  if (taken?.instance && !sameProfile(taken.instance, p.instance) && p.instance !== AGENT_INSTANCE && taken.instance !== AGENT_INSTANCE) {
+    forget(tabId, `in ${taken.instance}, but it's in ${describe(p)} now`);
   }
   const started = await call(p, 'started', {}, 5_000).catch(() => null);
-  if (typeof started !== 'number' || seen.starts.get(p.instance) === started) return;
   const before = seen.starts.get(p.instance);
+  if (typeof started !== 'number' || before === started) return forgot.has(tabId);
   seen.starts.set(p.instance, started);
   saveSeen(true);
-  if (before == null || started < before) return;
+  if (before == null || started < before) return forgot.has(tabId);
   for (const id of new Set([...claimed, ...handed])) {
     const t = seen.taken.get(id);
     if ((t?.instance ?? tabOwner.get(id) ?? seen.tabs.get(id)?.instance) !== p.instance || (t?.at ?? 0) > started) continue;
-    log(`forgetting tab ${id} in ${describe(p)}: claimed or handed before it started again at ${clock(started)}`);
-    if (handed.has(id)) restartedAway.add(id);
-    forgetTab(id);
+    forget(id, `in ${describe(p)} before it started again at ${clock(started)}`);
   }
+  return forgot.has(tabId);
+}
+
+// Two copies of BrowserBear in one Chrome profile (see findTwins) see the same
+// tabs: a tab taken through one and listed through the other is still that tab.
+// So does one profile signed in to the same account: Chrome lets only one.
+function sameProfile(a, b) {
+  if (a === b || twins.get(a) === b || twins.get(b) === a) return true;
+  const email = profiles.get(a)?.email;
+  return !!email && email === profiles.get(b)?.email;
 }
 
 async function orClosed(tabId, act) {
@@ -3634,15 +3650,16 @@ const commands = {
   async handoff({ tab, thread, wait }) {
     const tabId = typeof tab === 'number' ? tab : await agentTabFor(tab);
     const p = await ownerOf(tabId);
+    // Before it's marked: a handoff or claim left from before a restart would
+    // otherwise look as fresh as this one. A link's tab found by an agent
+    // having sent it there is looked for again: that was before the restart.
+    if ((await sinceRestart(p, tabId)) && typeof tab === 'string') return commands.handoff({ tab, thread, wait });
+    took(tabId, p.instance);
     panel.remember(tabId, thread, p.instance);
     // Two at once on one tab share this: put back as it was before the first,
     // and only once the last has finished with none of them having gone.
     // Each on its own undid the other: a refused one after one that went
     // took the tab's handoff away (Codex's and Gemini's reviews).
-    // Before it's marked: a handoff or claim left from before a restart would
-    // otherwise look as fresh as this one.
-    await sinceRestart(p, tabId);
-    took(tabId, p.instance);
     const out = handoffsOut.get(tabId) ?? { was: handed.has(tabId), n: 0, went: false };
     handoffsOut.set(tabId, out);
     out.n++;
