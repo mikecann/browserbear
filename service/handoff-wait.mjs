@@ -80,9 +80,11 @@ export function createHandoffWatch({ untilUrl, untilText, start }) {
   return {
     see(look, at) {
       if (look.doneClicked) return 'they clicked Done in the tab';
-      if (!base || (base.status !== 'complete' && at - start < BASELINE_MS)) base = look;
       // Handed back: nothing else to wait for, wherever the page has got to.
-      if (look.bear && !base.bear) return "they moved it back to BrowserBear's window";
+      // Judged before the baseline is taken again from a page still loading,
+      // which would otherwise take the move as where it started.
+      if (look.bear && base && !base.bear) return "they moved it back to BrowserBear's window";
+      if (!base || (base.status !== 'complete' && at - start < BASELINE_MS)) base = look;
 
       const here = pageOf(look.url);
       if (here !== current) {

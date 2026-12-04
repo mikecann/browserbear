@@ -38,7 +38,16 @@ process.stdin.on('end', () => {
   process.exit(0);
 });
 
-const toChrome = (msg) => process.stdout.write(encodeNative(msg));
+// Chrome shuts the port on a message over 1 MB, and with it every call in
+// flight in this profile (a `type -` of a long file). That one call fails
+// instead, said back to the service as the extension's answer would be.
+const CHROME_MAX = 1024 * 1024;
+const toChrome = (msg) => {
+  const frame = encodeNative(msg);
+  if (frame.length - 4 <= CHROME_MAX) return process.stdout.write(frame);
+  log('too big for Chrome:', msg.op, frame.length);
+  if (msg.id != null && sock) sock.write(line({ id: msg.id, ok: false, error: `${msg.op} is too big to send to Chrome (${Math.ceil(frame.length / 1024)} KB; it takes 1 MB at most)` }));
+};
 // Tells the extension's setup page how far the chain gets. The first one also
 // proves Chrome managed to start this host.
 let serviceUp = null;
@@ -48,10 +57,14 @@ const sayService = (up) => {
   toChrome({ type: 'service', up });
 };
 
-let started = false;
+// Once per few seconds at most. Cleared on every failed connect, it started
+// another service on each retry (250 ms, 500 ms, ...) until one listened, and
+// two starting at once over a stale socket could cut each other off.
+const START_EVERY_MS = 5_000;
+let startedAt = 0;
 function startService() {
-  if (started) return;
-  started = true;
+  if (Date.now() - startedAt < START_EVERY_MS) return;
+  startedAt = Date.now();
   const service = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'service', 'service.mjs');
   log('starting service', service);
   spawn(process.execPath, [service], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
@@ -79,7 +92,6 @@ function connect(delay = 0) {
       if (sock === s) log('service went away');
       sock = null;
       sayService(false);
-      started = false;
       connect(Math.min(5000, delay * 2 || 250));
     });
   }, delay);

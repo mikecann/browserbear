@@ -14,8 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { HOME, LOGS, OUT, SOCKET, line, lineReader } from './wire.mjs';
 import { createMarks } from './marks.mjs';
 import { domainOf, looksLikeEmail, menuProfiles, openByEmail, openByMenu } from './chrome.mjs';
-import { RefMap, compact, diff, sameApartFromFocus } from './snapshot.mjs';
+import { RefMap, compact, cut, diff, sameApartFromFocus } from './snapshot.mjs';
 import { createPanel } from './panel.mjs';
+import { createCalls } from './calls.mjs';
 import { allowedFor, loginsFor, pickLogin, secretsFor } from './onepassword.mjs';
 import { tbPath, showBrowserPanel } from './threadbear.mjs';
 
@@ -28,7 +29,7 @@ const LOCAL_STATE =
   process.env.BROWSERBEAR_CHROME_LOCAL_STATE || path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'Local State');
 const SETTLE_MS = 600; // after an action, before the follow-up snapshot
 
-// instance -> { conn, email, name, dir, pending: Map<id, {resolve, reject, timer}> }
+// instance -> { conn, email, name, dir, calls (service/calls.mjs) }
 const profiles = new Map();
 const tabOwner = new Map(); // tabId -> instance
 const bearTabs = new Set(); // tabs BrowserBear opened itself (in its own window)
@@ -288,17 +289,7 @@ const OPEN_WAIT_MS = Number(process.env.BROWSERBEAR_OPEN_WAIT_MS) || 20_000;
 const noBear = new Map(); // email or menu name -> when it was opened and nothing connected
 const NO_BEAR_MS = 10 * 60_000;
 
-function call(profile, op, args = {}, timeoutMs = 30_000) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      profile.pending.delete(id);
-      reject(Object.assign(new Error(`${op} timed out after ${timeoutMs / 1000}s in ${describe(profile)}`), { timedOut: true }));
-    }, timeoutMs);
-    profile.pending.set(id, { resolve, reject, timer, tabId: args.tabId });
-    profile.conn.write(line({ id, op, args }));
-  });
-}
+const call = (profile, op, args, timeoutMs) => profile.calls.call(op, args, timeoutMs);
 
 // A profile that may only be reconnecting, given up to RECONNECT_MS to come
 // back: every host drops for a moment when the service restarts (as it does
@@ -312,8 +303,8 @@ async function reconnecting(instance) {
 
 async function ownerOf(tabId) {
   // Agent-only: the agent's Chrome or nothing, for every command and every
-  // CDP call, so a tab id that's also one of Mike's (the agent's start at
-  // 1001) can't end up in his profile (Codex review, 6 Nov).
+  // CDP call, so a tab id that's also one of Mike's (the agent's started at
+  // 1001 until Dec 2026) can't end up in his profile (Codex review, 6 Nov).
   if (agentOnlyOn()) {
     await reconnecting(AGENT_INSTANCE);
     const agent = profiles.get(AGENT_INSTANCE);
@@ -1573,6 +1564,25 @@ async function lateEffect(tabId) {
 // and so is one that went before anything was sent to it: `act` calls its argument
 // just before it does. Even then a closed tab doesn't prove the sign-in succeeded,
 // so the note says what was seen and where to look.
+// Everything kept about a tab goes with it, closed with `close` or found gone.
+// In one place: the two copies had drifted, and a claim or handoff that
+// outlived its tab passed to the next tab Chrome gave the same id (it starts
+// them again after a restart), letting an agent click in the user's tab.
+function forgetTab(tabId) {
+  const instance = tabOwner.get(tabId);
+  if (instance) panel.forget(tabId, instance);
+  tabState.delete(tabId);
+  marks.closed(tabId);
+  tabOwner.delete(tabId);
+  bearTabs.delete(tabId);
+  sentTo.delete(tabId);
+  claimed.delete(tabId);
+  agentNow.delete(tabId);
+  emulated.delete(tabId);
+  goneLooks.delete(tabId);
+  setHanded(tabId, false);
+}
+
 async function orClosed(tabId, act) {
   await ownerOf(tabId);
   if ((await tabNow(tabId)) === null) throw await goneError(tabId);
@@ -1588,11 +1598,7 @@ async function orClosed(tabId, act) {
       if ((await tabNow(tabId)) === null) {
         // Worked out before its owner is forgotten below.
         const gone = sent ? null : await goneError(tabId);
-        tabState.delete(tabId);
-        marks.closed(tabId);
-        tabOwner.delete(tabId);
-        bearTabs.delete(tabId);
-        sentTo.delete(tabId);
+        forgetTab(tabId);
         if (gone) throw gone;
         return `(tab ${tabId} closed straight after that, which is what a sign-in popup does when it has finished, so don't retry it. See whether the tab that opened it moved on: browserbear tabs lists what's open)`;
       }
@@ -1755,7 +1761,7 @@ const FIND = `function (css, text, nth, peek) {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   };
-  const clip = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+  const clip = (t, n) => (t.length > n ? t.slice(0, n - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : t);
   const said = (el) => [el.innerText, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('alt'), ['submit', 'button', 'reset'].includes(el.type) ? el.value : null].map(tidy).filter(Boolean);
   const names = (el) => said(el).map(norm);
   // Which one it is: its own words, and those of the nearest thing around
@@ -2652,7 +2658,7 @@ const typedOver = (value, base, text) => {
   for (let i = 0; i <= base.length; i++) for (let k = i; k <= base.length; k++) if (value === base.slice(0, i) + text + base.slice(k)) return true;
   return false;
 };
-const clip = (s) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
+const clip = (s) => cut(s, 301);
 
 // Whether focus is still in this field, through shadow roots and iframes.
 const hasFocus = (tabId, field) =>
@@ -3507,8 +3513,13 @@ const commands = {
     const p = await ownerOf(tabId);
     panel.remember(tabId, thread, p.instance);
     panel.handedOff(tabId, p.instance);
+    const was = handed.has(tabId);
     setHanded(tabId, true);
     const t = await call(p, 'handoff', { tabId }).catch((e) => {
+      // Not handed after all, unless it timed out: then it may be in front of
+      // them already. Left handed, `close` refused it and old extensions
+      // refused every command on it.
+      if (!e.timedOut) setHanded(tabId, was);
       if (/unknown op/.test(e.message)) throw new Error(`${describe(p)} has an older BrowserBear extension; browserbear reload, then try again`);
       // You closed the tab an agent had sent there: forget it, look again.
       if (typeof tab === 'string' && /no tab with id/i.test(e.message) && sentTo.delete(tabId)) return null;
@@ -3524,11 +3535,11 @@ const commands = {
     // thread's Browser panel opens (without taking the focus) to show one.
     const agents = p.instance === AGENT_INSTANCE;
     if (agents && thread && tbPath()) await showBrowserPanel(thread);
-    const handed = agents
+    const inFront = agents
       ? `tab ${tabId} is in front of the user, in its own window in the agents' browser (${p.browser || 'Helium'}); Done is in this thread's Browser panel in Threadbear: ${t.title} <${t.url}>`
       : `tab ${tabId} is in front of the user, in their own Chrome window: ${t.title} <${t.url}>`;
-    if (wait) return { tabId, message: `${handed}\nWaiting for them to finish; they don't need to reply. A link to the same page as well would open a second tab.` };
-    return `${handed}\nSay so when you ask them; a link to the same page as well would open a second tab. To carry on by yourself when they've finished, without them replying: browserbear handoff ${tabId} --wait`;
+    if (wait) return { tabId, message: `${inFront}\nWaiting for them to finish; they don't need to reply. A link to the same page as well would open a second tab.` };
+    return `${inFront}\nSay so when you ask them; a link to the same page as well would open a second tab. To carry on by yourself when they've finished, without them replying: browserbear handoff ${tabId} --wait`;
   },
 
   // One look at a tab handed to the user, for `handoff --wait`. No debugger
@@ -3544,11 +3555,16 @@ const commands = {
       return e.closed || /^no tab /.test(e.message) ? { gone: true } : { unknown: true };
     }
     const t = tabs.find((x) => x.tabId === tab);
+    // A profile reconnecting lists no tabs for a moment, so one look without
+    // it isn't the tab gone: forgotten on the first, the handoff (and a Done
+    // already clicked) went with it for the rest of the wait. The CLI gives up
+    // after as many in a row.
     if (!t) {
-      marks.closed(tab);
-      setHanded(tab, false);
+      goneLooks.set(tab, (goneLooks.get(tab) || 0) + 1);
+      if (goneLooks.get(tab) >= GONE_LOOKS) forgetTab(tab);
       return { gone: true };
     }
+    goneLooks.delete(tab);
     marks.waiting(tab, thread);
     // Moved back into BrowserBear's window: the agent's to pull forward again.
     if (t.bear) bearTabs.add(tab);
@@ -3608,14 +3624,7 @@ const commands = {
   async close({ tab }) {
     const p = await ownerOf(tab);
     await call(p, 'close', { tabId: tab });
-    tabState.delete(tab);
-    marks.closed(tab);
-    tabOwner.delete(tab);
-    bearTabs.delete(tab);
-    sentTo.delete(tab);
-    claimed.delete(tab);
-    setHanded(tab, false);
-    panel.forget(tab, p.instance);
+    forgetTab(tab);
     return `closed tab ${tab}`;
   },
 
@@ -3687,12 +3696,7 @@ function onHostMessage(profile, msg) {
       state(msg.tabId).dialog = msg.params;
       // Whatever was waiting on that tab (a navigation, a click) is stuck
       // behind the dialog; say so now rather than after a 20 s timeout.
-      for (const [id, w] of profile.pending) {
-        if (w.tabId !== msg.tabId) continue;
-        profile.pending.delete(id);
-        clearTimeout(w.timer);
-        w.reject(new Error(dialogLine(msg.tabId, msg.params)));
-      }
+      profile.calls.failTab(msg.tabId, new Error(dialogLine(msg.tabId, msg.params)));
     }
     if (msg.event === 'dialogClosed') state(msg.tabId).dialog = null; // you answered it yourself
     if (msg.event === 'detached') log('detached', msg.tabId, msg.reason);
@@ -3717,15 +3721,15 @@ function onHostMessage(profile, msg) {
     if (msg.event === 'mark' && msg.action === 'done') marks.clickedDone(msg.tabId);
     return;
   }
-  const waiter = profile.pending.get(msg.id);
-  if (!waiter) return;
-  profile.pending.delete(msg.id);
-  clearTimeout(waiter.timer);
-  if (msg.ok) waiter.resolve(msg.result);
-  // A frame the extension left in a user's tab keeps it out until they're
-  // done, so the waits that retry stop at once (keptOut), saying why.
-  else waiter.reject(Object.assign(new Error(msg.error), KEPT_OUT.test(msg.error) ? { keptOut: true } : {}));
+  profile.calls.answer(msg);
 }
+// A frame the extension left in a user's tab keeps it out until they're
+// done, so the waits that retry stop at once (keptOut), saying why.
+const hostError = (error) => Object.assign(new Error(error), KEPT_OUT.test(error) ? { keptOut: true } : {});
+// Looks at a handed tab in a row that didn't find it, before it's forgotten:
+// the CLI's CLOSED_AFTER.
+const goneLooks = new Map();
+const GONE_LOOKS = 5;
 const KEPT_OUT = /is open in tab \d+, which is the user's to work in/;
 
 let busy = 0; // client commands in flight, so a restart waits for them
@@ -4023,14 +4027,16 @@ const server = net.createServer((conn) => {
         role = 'host';
         const known = chromeProfiles()?.find((p) => p.email && p.email === msg.email) || {};
         const old = profiles.get(msg.instance);
-        // Same profile reconnecting: keep pending calls' bookkeeping fresh.
+        // Same profile reconnecting: its calls on the old socket fail now.
         if (old && old.conn !== conn) {
           panel.disconnected(old.instance);
-          for (const w of old.pending.values()) { clearTimeout(w.timer); w.reject(new Error(`${describe(old)} reconnected`)); }
-          old.pending.clear();
+          old.calls.end(`${describe(old)} reconnected`);
           old.conn.destroy();
         }
-        profile = { instance: msg.instance, email: msg.email, name: msg.name || known.name || menuNames.get(msg.email), menuName: menuNames.get(msg.email), dir: known.dir, browser: msg.browser, version: msg.version, extensionId: msg.extensionId, extensionName: msg.extensionName, conn, pending: new Map() };
+        profile = { instance: msg.instance, email: msg.email, name: msg.name || known.name || menuNames.get(msg.email), menuName: menuNames.get(msg.email), dir: known.dir, browser: msg.browser, version: msg.version, extensionId: msg.extensionId, extensionName: msg.extensionName, conn };
+        // A second hello on the same socket keeps the calls already out on it.
+        const p = profile;
+        profile.calls = old?.conn === conn ? old.calls : createCalls({ write: (m) => conn.write(line(m)), label: () => describe(p), nextId: () => nextId++, makeError: hostError });
         profiles.set(msg.instance, profile);
         log('hello from', describe(profile), msg.version);
         const rivals = rivalCopies(profile);
@@ -4053,10 +4059,7 @@ const server = net.createServer((conn) => {
   conn.on('close', () => {
     if (role === 'host' && profiles.get(profile?.instance)?.conn === conn) {
       panel.disconnected(profile.instance);
-      for (const w of profile.pending.values()) {
-        clearTimeout(w.timer);
-        w.reject(new Error(`${describe(profile)} disconnected`));
-      }
+      profile.calls.end(`${describe(profile)} disconnected`);
       profiles.delete(profile.instance);
       twins.delete(twins.get(profile.instance));
       twins.delete(profile.instance);

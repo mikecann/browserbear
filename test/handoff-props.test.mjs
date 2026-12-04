@@ -108,3 +108,13 @@ check('a --until-url with no * matches any address holding it; with * the whole 
 check('looksLikeSignIn never throws', gen.string({ chars: 'ahtps:/.loginx%[]@?#', max: 30 }), (s) => {
   assert.equal(typeof looksLikeSignIn(s), 'boolean');
 });
+
+check("moving the tab back to BrowserBear's window finishes it, from any start", run, (r) => {
+  const steps = play(r);
+  const firstBear = steps.findIndex((s) => s.look.bear);
+  if (firstBear <= 0 || steps[0].look.bear) return;
+  // Anything before it that finished or threw ends the run first.
+  const s = steps[firstBear];
+  if (s.look.doneClicked) return;
+  assert.equal(s.why, "they moved it back to BrowserBear's window");
+}, { runs: 2000 });

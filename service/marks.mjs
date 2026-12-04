@@ -23,9 +23,10 @@ const THANKS_MS = Number(process.env.BROWSERBEAR_THANKS_MS) || 3_000;
 
 // Short enough to leave room for the page's own title; no "·", which
 // separates the name from the title.
+// A title that isn't a string (none yet) is no name, not a crash.
 const shortName = (title) => {
-  const t = title.replace(/·/g, '-').trim();
-  return t.length > 24 ? `${t.slice(0, 23).trimEnd()}…` : t;
+  const t = String(title ?? '').replace(/·/g, '-').trim();
+  return t.length > 24 ? `${t.slice(0, 23).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : t;
 };
 
 // send(tabId, mark | null) draws or clears a tab's marks; it rejects with
@@ -40,7 +41,7 @@ export function createMarks({ send, log, tickMs = TICK_MS }) {
 
   function refreshThreads() {
     const tb = tbPath();
-    if (!tb || Date.now() - threadsAt < TICK_MS * 2) return Promise.resolve();
+    if (!tb || Date.now() - threadsAt < tickMs * 2) return Promise.resolve();
     loading ||= (async () => {
       const out = await run(tb, ['list', '--json']);
       try {

@@ -61,7 +61,7 @@ export function lineReader(onMessage) {
   const decoder = new StringDecoder('utf8');
   let parts = []; // the line so far, joined once it ends, so a long one isn't rescanned per piece
   return (chunk) => {
-    let text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    let text = decoder.write(chunk);
     let nl;
     while ((nl = text.indexOf('\n')) >= 0) {
       parts.push(text.slice(0, nl));

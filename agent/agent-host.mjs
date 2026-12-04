@@ -94,7 +94,6 @@ async function runningApp(url) {
     });
     const pid = info?.result?.processInfo?.find((p) => p.type === 'browser')?.id;
     if (!pid) return { sock, path: null };
-    const { execFileSync } = await import('node:child_process');
     return { sock, pid, path: execFileSync('/bin/ps', ['-o', 'comm=', '-p', String(pid)]).toString().trim() };
   } catch {
     sock.close();
@@ -135,7 +134,6 @@ async function closeBrowser(askToClose, pid) {
   askToClose();
   for (let i = 0; i < 25 && (await browserWsUrl()); i++) await sleep(200);
   if (!(await browserWsUrl()) || !pid) return;
-  const { execFileSync } = await import('node:child_process');
   let args = '';
   try {
     args = execFileSync('/bin/ps', ['-o', 'args=', '-p', String(pid)]).toString();
@@ -191,6 +189,11 @@ const sessionTarget = new Map(); // sessionId -> targetId
 // Cross-origin iframes, attached as child sessions of their tab's (see the
 // extension's frameSessions). sessionId -> { tabTarget, targetId, url, parent }
 const frameSessions = new Map();
+// A tab's frames go with it, or with its session: Chrome needn't say each
+// child detached, and `frames` listed dead sessions.
+const dropFrames = (tabTarget) => {
+  for (const [id, f] of frameSessions) if (f.tabTarget === tabTarget) frameSessions.delete(id);
+};
 const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] };
 
 function browserCall(method, params = {}, sessionId, timeoutMs = 30_000) {
@@ -201,6 +204,12 @@ function browserCall(method, params = {}, sessionId, timeoutMs = 30_000) {
       reject(new Error(`cdp timed out after ${timeoutMs / 1000}s: ${method}`));
     }, timeoutMs);
     cdpWaiting.set(id, { resolve, reject, timer });
+    // A socket that's closing drops what's sent: fail now, not at the timeout.
+    if (ws?.readyState !== WebSocket.OPEN) {
+      cdpWaiting.delete(id);
+      clearTimeout(timer);
+      return reject(new Error(`${BROWSER_NAME} isn't connected: ${method}`));
+    }
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
 }
@@ -242,7 +251,11 @@ let ids = {};
 try {
   ids = JSON.parse(fs.readFileSync(IDS, 'utf8'));
 } catch {}
-let nextTab = Math.max(1000, ...Object.values(ids)) + 1;
+// Far above any id Chrome gives a tab: the service keys tabs by id alone, and
+// from 1001 the agents' tab 1005 could be one of Mike's too, so a command for
+// one went to the other (2026-12 audit). Ids handed out before keep theirs.
+const FIRST_TAB = 1_000_000_000;
+let nextTab = Math.max(FIRST_TAB, ...Object.values(ids).filter((n) => n > FIRST_TAB)) + 1;
 // Which thread has which page, kept so a restart of this host doesn't orphan them.
 const OWNERS = path.join(DIR, 'tab-threads.json');
 let owners = {};
@@ -280,7 +293,6 @@ function track(info) {
       tab.popup = true;
     }
   }
-  if (tab.url !== info.url) tab.activeAt = Date.now();
   tab.url = info.url;
   tab.title = info.title;
   return tab;
@@ -324,9 +336,20 @@ function writeState() {
   }, 50);
 }
 
-async function sessionFor(tab, enableTimeoutMs = 30_000) {
+// One attach at a time per tab: two commands arriving together (the panel's
+// still and an agent's cdp) each attached, and the first session was never
+// let go, so every dialog in the tab was reported twice.
+const attaching = new Map(); // targetId -> the attach in flight
+function sessionFor(tab, enableTimeoutMs) {
   const have = sessions.get(tab.targetId);
-  if (have) return have;
+  if (have) return Promise.resolve(have);
+  if (!attaching.has(tab.targetId)) {
+    attaching.set(tab.targetId, attach(tab, enableTimeoutMs).finally(() => attaching.delete(tab.targetId)));
+  }
+  return attaching.get(tab.targetId);
+}
+
+async function attach(tab, enableTimeoutMs = 30_000) {
   const { sessionId } = await browserCall('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
   sessions.set(tab.targetId, sessionId);
   sessionTarget.set(sessionId, tab.targetId);
@@ -408,6 +431,7 @@ function onEvent(m) {
       known.delete(tabId);
       byTarget.delete(params.targetId);
       sessions.delete(params.targetId);
+      dropFrames(params.targetId);
       if (owners[params.targetId]) {
         delete owners[params.targetId];
         fs.writeFileSync(OWNERS, JSON.stringify(owners));
@@ -436,7 +460,6 @@ function onEvent(m) {
   const tab = targetId && known.get(byTarget.get(targetId));
   if (!tab) return;
   if (method === 'Page.frameStartedLoading' && params.frameId === tab.mainFrame) {
-    tab.activeAt = Date.now();
     tab.status = 'loading';
     writeState();
   }
@@ -449,14 +472,23 @@ function onEvent(m) {
 }
 
 // What `handoff --wait` asks: is there still a sign-in form, and is this text
-// here? Yes or no only, as with the extension, and text matches the same way
-// (whatever its case or line breaks). Main frame only, for now.
+// here? Yes or no only, as with the extension (probePage in
+// extension/background.js), and the same way: a one-time-code field counts as
+// a sign-in, and every frame is asked. Password-only and main-frame-only, a
+// 2FA step in a page whose address never changed read as the sign-in gone,
+// and the wait finished while the user was still typing the code.
 const PROBE = (text) => `(() => {
-  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const tidy = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase();
-  const signInForm = [...document.querySelectorAll('input[type=password]')].some(seen);
   const want = ${JSON.stringify(text ?? null)};
-  return { signInForm, text: want ? tidy(document.body?.innerText || '').includes(tidy(want)) : false };
+  const docs = [document];
+  for (let i = 0; i < docs.length && i < 50; i++) {
+    for (const f of docs[i].querySelectorAll('iframe, frame')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} }
+  }
+  const fields = docs.flatMap((d) => [...d.querySelectorAll('input[type=password], input[autocomplete="one-time-code"]')]);
+  return {
+    signInForm: fields.some((f) => f.checkVisibility()),
+    text: want != null && docs.some((d) => tidy(d.body?.innerText || '').includes(tidy(want))),
+  };
 })()`;
 
 const ops = {
@@ -554,14 +586,20 @@ const ops = {
     return tabInfo(tab);
   },
 
+  // The page and each cross-origin frame in it; yes if any says yes. None
+  // that could be asked is null for both, not "no".
   async probe({ tabId, text }) {
-    const r = await browserCall('Runtime.evaluate', { expression: PROBE(text), returnByValue: true }, await sessionFor(tabOf(tabId)), 5_000).catch(() => null);
-    return r?.result?.value ?? { signInForm: null, text: null };
+    const tab = tabOf(tabId);
+    const main = await sessionFor(tab).catch(() => null);
+    const frames = [...frameSessions].filter(([, f]) => f.tabTarget === tab.targetId).map(([id]) => id);
+    const ask = (session) => browserCall('Runtime.evaluate', { expression: PROBE(text), returnByValue: true }, session, 5_000).then((r) => r?.result?.value ?? null, () => null);
+    const answers = (await Promise.all([main, ...frames].filter(Boolean).map(ask))).filter(Boolean);
+    if (!answers.length) return { signInForm: null, text: null };
+    return { signInForm: answers.some((a) => a.signInForm), text: answers.some((a) => a.text) };
   },
 
   async cdp({ tabId, method, params, sessionId, timeoutMs }) {
     const tab = tabOf(tabId);
-    tab.activeAt = Date.now();
     if (sessionId && frameSessions.get(sessionId)?.tabTarget !== tab.targetId) throw new Error(`No session with given id: ${sessionId}`);
     // The service can ask to wait longer (download's fetch), never shorter.
     const send = async () => browserCall(method, params || {}, sessionId || (await sessionFor(tab)), Math.max(30_000, Number(timeoutMs) || 0));
@@ -601,6 +639,7 @@ const ops = {
     const session = sessions.get(tab.targetId);
     if (session) await browserCall('Target.detachFromTarget', { sessionId: session }).catch(() => {});
     sessions.delete(tab.targetId);
+    dropFrames(tab.targetId);
     return true;
   },
 
@@ -654,6 +693,9 @@ async function onService(msg) {
   const handler = ops[msg.op];
   try {
     if (!handler) throw new Error(`unknown op ${msg.op}`);
+    // Mid-restart, a command goes to the browser that's coming, not the one
+    // that went (whose socket swallowed it, and it timed out 30 s later).
+    if (restartingNow) await restartingNow;
     post({ id: msg.id, ok: true, result: await handler(msg.args || {}) });
   } catch (e) {
     post({ id: msg.id, ok: false, error: String(e?.message || e) });

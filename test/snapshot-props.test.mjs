@@ -2,7 +2,7 @@
 // random accessibility trees (cycles, missing children and all).
 import assert from 'node:assert/strict';
 import { check, gen } from './prop.mjs';
-import { RefMap, compact, diff, sameApartFromFocus } from '../service/snapshot.mjs';
+import { RefMap, compact, cut, diff, sameApartFromFocus } from '../service/snapshot.mjs';
 
 const lineGen = gen.pick(['# Title', '[dialog "Pay"]', 'e1 button "Save"', 'e2 link "Home"', 'e3 textbox "Name" = "x"', 'e4 checkbox "Kids" [checked]', '[alert]', '## Billing', 'e5 button "Save" [focused]']);
 const list = gen.array(lineGen, { max: 12 });
@@ -51,7 +51,7 @@ check('a ref stays on its node and no two nodes share one', gen.array(gen.int(1,
 });
 
 const ROLES = ['button', 'link', 'textbox', 'heading', 'dialog', 'generic', 'StaticText', 'checkbox', 'none', 'iframe'];
-const NAMES = ['', 'Save', 'Password', 'API key', 'Name', 'Card number', 'passport number'];
+const NAMES = ['', 'Save', 'Password', 'API key', 'Name', 'Card number', 'passport number', `${'b'.repeat(78)}🐻x`, '🐻'.repeat(50)];
 const SECRET = 'hunter2-SECRET';
 const tree = gen.map(
   gen.array(gen.record({
@@ -116,4 +116,15 @@ check('no control is listed twice', tree, (t) => {
   const lines = compact(t.nodes, new RefMap(), t.files, t.masked, t.frames, t.clickable).filter((l) => /^e\d+ /.test(l) && !l.includes('"Pay"'));
   const refsSeen = lines.map((l) => l.split(' ')[0]);
   assert.equal(new Set(refsSeen).size, refsSeen.length, lines.join('\n'));
+}, { runs: 1000 });
+
+check('every line compact prints is whole text, never half an emoji', tree, (t) => {
+  for (const l of compact(t.nodes, new RefMap(), t.files, t.masked, t.frames, t.clickable)) assert.ok(l.isWellFormed(), l);
+}, { runs: 500 });
+
+check('cut keeps to its length and never splits a character', gen.record({ s: gen.string({ chars: 'a🐻é—', max: 40 }), n: gen.int(2, 30) }), ({ s, n }) => {
+  const c = cut(s, n);
+  assert.ok(c.length <= n && c.isWellFormed());
+  if (s.length <= n) assert.equal(c, s);
+  else assert.ok(c.endsWith('…') && s.startsWith(c.slice(0, -1)));
 }, { runs: 1000 });

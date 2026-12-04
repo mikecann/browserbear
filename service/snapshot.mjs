@@ -45,10 +45,11 @@ export class RefMap {
   }
 }
 
-const clip = (s) => {
-  s = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return s.length > MAX_NAME ? s.slice(0, MAX_NAME - 1) + '…' : s;
-};
+// At most n characters, the last an ellipsis if it's cut, and never cut
+// between the two halves of an emoji (which printed as "�").
+export const cut = (s, n) => (s.length > n ? s.slice(0, n - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : s);
+
+const clip = (s) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), MAX_NAME);
 
 const propValue = (node, name) => node.properties?.find((p) => p.name === name)?.value?.value;
 
