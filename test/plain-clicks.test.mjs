@@ -129,7 +129,7 @@ test('click finds controls with no role by text or selector, hovering first', { 
   // A selector where the ref goes works too.
   await browserbear('click', TAB, 'a[title=Edit]', '--nth', '2');
   // --nth with no number is an error, not the first.
-  assert.match(await fails('click', TAB, '--css', 'a[title=Delete]', '--nth'), /--nth needs a value/);
+  assert.match(await fails('click', TAB, '--css', 'a[title=Delete]', '--nth'), /--nth needs a number from 1/);
   await browserbear('click', TAB, '--css', 'a[title=Delete]', '--nth', '2');
   // Three say "Go Ahead": the dialog covers one, and the one far down the
   // page is under the dialog too, so it's the dialog's.

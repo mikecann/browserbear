@@ -49,7 +49,7 @@ check('--flag=value reads the same as --flag value', gen.record({ k: gen.pick(VA
 
 check('a value flag left without its value is reported, never sent as true', gen.record({ k: gen.pick(VALUE), after: gen.pick([[], ['--full'], ['--submit', 'x']]) }), ({ k, after }) => {
   const { flags } = parse(['click', '12', `--${k}`, ...after]);
-  assert.equal(missingValue(flags), `--${k} needs a value`);
+  assert.match(missingValue(flags), new RegExp(`^--${k} needs `));
 });
 
 check('argsFor never throws, and is null only for a command there is none of', cmdline, (c) => {
