@@ -680,7 +680,8 @@ function showMarkSoon(tabId) {
   c.timer = setTimeout(async () => {
     if (covered.get(tabId) !== c || c.n > 0) return;
     covered.delete(tabId);
-    if (await c.hiding) setMarkHidden(tabId, false);
+    // Not if another command has started since, while this waited.
+    if ((await c.hiding) && !covered.has(tabId)) setMarkHidden(tabId, false);
   }, 600);
 }
 

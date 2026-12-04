@@ -2964,8 +2964,11 @@ const unlessCutOff = (e) => {
 };
 // For the looks that are only nice to have (is it drawn yet?): anything but a
 // stuck page is shrugged off.
+// The extension let go of the tab as a command attached (released or handed
+// over meanwhile): never shrugged off, or the next step attached again.
+const LET_GO = /BrowserBear let go of tab/;
 const unlessStuck = (e) => {
-  if (e.stuck || e.cutOff) throw e;
+  if (e.stuck || e.cutOff || LET_GO.test(e.message)) throw e;
   return null;
 };
 
@@ -4071,7 +4074,7 @@ async function onClientMessage(conn, msg) {
       // Not when the extension let go of the tab as it attached: it was
       // released or handed over, and goto would attach again (Codex's review).
       await emulateFocus(args.tab).catch((e) => {
-        if (/BrowserBear let go of tab/.test(e.message)) throw e;
+        if (LET_GO.test(e.message)) throw e;
       });
     }
     // An agent watching a handed tab with eval every few seconds kept the

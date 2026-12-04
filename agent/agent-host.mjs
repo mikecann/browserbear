@@ -604,8 +604,8 @@ const ops = {
   // "no sign-in form", which ends a handoff (Codex's review).
   async probe({ tabId, text }) {
     const tab = tabOf(tabId);
-    const frames = await ops.frames({ tabId }).catch(() => []);
-    const sessions = [await sessionFor(tab).catch(() => null), ...frames.map((f) => f.sessionId)].filter(Boolean);
+    const frames = await ops.frames({ tabId }).catch(() => null);
+    const sessions = [await sessionFor(tab).catch(() => null), ...(frames || []).map((f) => f.sessionId)].filter(Boolean);
     const ask = async (session) => {
       const tree = await browserCall('Page.getFrameTree', {}, session, 5_000).catch(() => null);
       if (!tree) return [null];
@@ -621,7 +621,8 @@ const ops = {
     };
     // Text is only waited on to show up, so a frame that couldn't be asked
     // leaves it at no, as before.
-    const all = (await Promise.all(sessions.map(ask))).flat();
+    // Frames that couldn't be listed count as one that couldn't be asked.
+    const all = [...(await Promise.all(sessions.map(ask))).flat(), ...(frames ? [] : [null])];
     const answers = all.filter(Boolean);
     if (!answers.length) return { signInForm: null, text: null };
     const signInForm = answers.some((a) => a.signInForm) || (answers.length < all.length ? null : false);
