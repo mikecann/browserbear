@@ -316,6 +316,7 @@ const ops = {
   // When this profile last started (Chrome starting, or the profile opening
   // again): tab ids from before then mean nothing now.
   async started() {
+    await startedNoted;
     return (await chrome.storage.local.get('startedAt')).startedAt ?? null;
   },
 
@@ -618,7 +619,13 @@ chrome.tabs.onRemoved.addListener((tabId, { isWindowClosing }) => {
   }).catch((e) => console.warn('browserbear: cannot note a closed tab', e));
 });
 
-chrome.runtime.onStartup.addListener(() => chrome.storage.local.set({ startedAt: Date.now() }));
+// Waited for by `started`: the service asks as soon as Chrome reconnects, which
+// can be before this write lands, and the last run's time let a claim from
+// before the restart pass to the tab given its number (Codex's review).
+let startedNoted = null;
+chrome.runtime.onStartup.addListener(() => {
+  startedNoted = chrome.storage.local.set({ startedAt: Date.now() });
+});
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   loadErrors.delete(tabId);

@@ -105,6 +105,30 @@ test('a claim from before Chrome restarted does not pass to the tab that gets it
   assert.match(await go(), /no cdp in this fake/);
 });
 
+// Profiles share Chrome's numbering: after a restart the number of a tab lent
+// in one profile can be a tab of another's.
+test("a claim in one profile doesn't pass to another profile's tab with its number", async (t) => {
+  const tab7 = (title) => ({ tabId: 7, url: 'https://mail.example/', title, active: true, agent: false, bear: false });
+  let mine = [tab7('Lent in the first profile')];
+  let theirs = [];
+  const fake = (list) => ({ op }) => {
+    if (op === 'tabs') return list();
+    if (op === 'started') return 1;
+    if (op === 'closed') return null;
+    throw new Error(`no ${op} in this fake`);
+  };
+  const bear = await startBear(t, fake(() => theirs), {}, { instance: 'inst-2' });
+  addHost(t, bear.env, { instance: 'inst-1', email: 'you@example.com', version: 'test' }, fake(() => mine));
+  await until(async () => (await bear.browserbear('status')).includes('you@example.com'));
+  const go = (...a) => bear.browserbear('click', '7', '--text', 'Send', ...a).then(() => '', (e) => e.stderr || e.message);
+  assert.match(await go('--user-tab'), /no cdp in this fake/);
+  // The first profile's tab 7 has gone; the other profile has a tab 7 now.
+  mine = [];
+  theirs = [tab7('Something of the other profile')];
+  await bear.browserbear('tabs');
+  assert.match(await go(), /won't click in it|--user-tab/);
+});
+
 test("a profile that's only reconnecting is waited for, not taken for gone", async (t) => {
   const tabs = [agentTab(5)];
   const ops = [];
