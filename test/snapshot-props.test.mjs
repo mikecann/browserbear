@@ -128,3 +128,11 @@ check('cut keeps to its length and never splits a character', gen.record({ s: ge
   if (s.length <= n) assert.equal(c, s);
   else assert.ok(c.endsWith('…') && s.startsWith(c.slice(0, -1)));
 }, { runs: 1000 });
+
+check('after a new document, old refs are unknown and new ones never reuse their names', gen.record({ before: gen.array(gen.int(1, 30), { max: 20 }), after: gen.array(gen.int(1, 30), { max: 20 }) }), ({ before, after }) => {
+  const refs = new RefMap();
+  const old = new Set(before.map((id) => refs.ref(id)));
+  refs.forget();
+  for (const r of old) assert.equal(refs.node(r), undefined);
+  for (const id of after) assert.ok(!old.has(refs.ref(id)));
+});

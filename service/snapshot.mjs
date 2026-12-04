@@ -43,6 +43,12 @@ export class RefMap {
   node(ref) {
     return this.byRef.get(ref);
   }
+  // A new document: every ref goes, and numbering carries on, so an old one
+  // is unknown rather than a new page's element with the same node id.
+  forget() {
+    this.byNode.clear();
+    this.byRef.clear();
+  }
 }
 
 // At most n characters, the last an ellipsis if it's cut, and never cut

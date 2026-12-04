@@ -1477,7 +1477,13 @@ async function snapshot(tabId, { full = false } = {}) {
   if (s.dialog) return `tab ${tabId}\n${dialogLine(tabId, s.dialog)}`;
   await wake(tabId);
   await cdp(tabId, 'Page.enable');
-  const [{ nodes }, files, frames, clicks] = await Promise.all([cdp(tabId, 'Accessibility.getFullAXTree'), fileInputs(tabId), frameTrees(tabId), clickables(tabId)]);
+  const [{ nodes }, files, frames, clicks, doc] = await Promise.all([
+    cdp(tabId, 'Accessibility.getFullAXTree'),
+    fileInputs(tabId),
+    frameTrees(tabId),
+    clickables(tabId),
+    cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r.frameTree.frame.loaderId, () => null),
+  ]);
   const masked = (await stillFilled(tabId)) || undefined;
   // Each cross-origin iframe's controls go where the iframe is in its parent,
   // numbered from the same refs as the page's own.
@@ -1494,6 +1500,13 @@ async function snapshot(tabId, { full = false } = {}) {
     const refs = session ? { ref: (id) => s.refs.ref(frameNode(session, id)) } : s.refs;
     return compact(axNodes, refs, frame ? frames.get(frame).files : files, frame ? undefined : masked, inline, session ? undefined : clicks);
   };
+  // Node ids are per renderer process, and a page on another site gets a new
+  // process that counts from the start again: the last page's ref e8 ("A 7")
+  // clicked the new page's "B 6", which had its id. So a new document (a new
+  // loader; the root's node id can be the same) drops the last one's refs
+  // before this one's are numbered. One that can't be asked changes nothing.
+  if (doc && s.doc && doc !== s.doc) s.refs.forget();
+  if (doc) s.doc = doc;
   const lines = linesFor(null, nodes);
   const out = full ? { full: true, text: lines.join('\n') } : diff(s.last, lines);
   s.last = lines;
