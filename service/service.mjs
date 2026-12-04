@@ -4215,7 +4215,9 @@ function watch(ino) {
   }, 2_000).unref();
 }
 server.on('error', (e) => {
-  if (e.code !== 'EADDRINUSE') throw e;
+  // EEXIST too: two hosts starting a service at once after a code change,
+  // the second found the first's socket file mid-bind and crashed on it.
+  if (e.code !== 'EADDRINUSE' && e.code !== 'EEXIST') throw e;
   const probe = net.createConnection(SOCKET);
   probe.on('connect', () => {
     log('another service is running; exiting');
