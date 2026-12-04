@@ -364,7 +364,7 @@ async function whoseNow(tabId) {
   const p = await ownerOf(tabId);
   const tabs = await call(p, 'tabs');
   const t = tabs.find((x) => x.tabId === tabId);
-  if (!t) throw await goneError(tabId);
+  if (!t) throw await forgetIfSure(tabId);
   if (agentsTab(t)) sawTab(p.instance, t);
   if (handed.has(tabId)) return { who: 'handed', t, p };
   if (t.agent === undefined) return { who: bearTabs.has(tabId) ? 'agent' : null, t, p };
@@ -513,14 +513,17 @@ async function goneError(tabId) {
   }
   const what = last ? `tab ${tabId} ("${last.title}" <${last.url.slice(0, 100)}>, in ${last.profile})` : `tab ${tabId}`;
   let why = null;
+  let sure = false; // the profile says it closed, or Chrome has started again since
   if (p) {
     const closed = await call(p, 'closed', { tabId }, 5_000).catch(() => null);
+    sure = !!closed?.why;
     if (closed?.why === 'browserbear') why = `was closed with browserbear close at ${clock(closed.at)}`;
     else if (closed?.why === 'window') why = `closed at ${clock(closed.at)} with its whole window (someone closed the window, or that Chrome profile shut)`;
     else if (closed) why = `was closed at ${clock(closed.at)}, by the user or by the page itself (a popup closing when it's done)`;
     else if (last) {
       const started = await call(p, 'started', {}, 5_000).catch(() => null);
       if (typeof started === 'number' && started > last.at) {
+        sure = true;
         const crash = chromeCrashBetween(last.at, started);
         why = `${crash ? `went when Chrome crashed at ${clock(crash)}` : `went when Chrome (or that profile) quit`}. ${p.instance === AGENT_INSTANCE ? 'The browser' : 'Chrome'} started again at ${clock(started)}, and tabs it restores get new ids`;
       }
@@ -546,7 +549,7 @@ async function goneError(tabId) {
     }
   }
   const head = why ? `${what} ${why}.` : `${what} has closed, or isn't in any connected profile.`;
-  return Object.assign(new Error(`${head}${also} browserbear tabs lists what's open`), { closed: true });
+  return Object.assign(new Error(`${head}${also} browserbear tabs lists what's open`), { closed: true, sure });
 }
 
 // The tab as its profile sees it right now: null if it has gone, undefined if
@@ -1089,7 +1092,7 @@ const INPUT_WAIT_MS = 8_000;
 
 // The main frame's document, by its loader: new for every page, unlike node
 // ids (see snapshot). Null if it can't be asked.
-const docOf = (tabId) => cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r.frameTree.frame.loaderId, () => null);
+const docOf = (tabId) => cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r?.frameTree?.frame?.loaderId ?? null, () => null);
 
 async function nodeFor(tabId, ref) {
   const s = state(tabId);
@@ -1618,9 +1621,19 @@ function forgetTab(tabId) {
   setHanded(tabId, false);
 }
 
+// Why a tab has gone, forgetting it when that's certain: a claim or handoff
+// on a tab that closed before any command reached it otherwise lived on, and
+// passed to the next tab given its id. A profile that just can't list it
+// (reconnecting) isn't certain.
+async function forgetIfSure(tabId) {
+  const gone = await goneError(tabId);
+  if (gone.sure) forgetTab(tabId);
+  return gone;
+}
+
 async function orClosed(tabId, act) {
   await ownerOf(tabId);
-  if ((await tabNow(tabId)) === null) throw await goneError(tabId);
+  if ((await tabNow(tabId)) === null) throw await forgetIfSure(tabId);
   let sent = false;
   try {
     return await act(() => {
@@ -3551,10 +3564,12 @@ const commands = {
     const was = handed.has(tabId);
     setHanded(tabId, true);
     const t = await call(p, 'handoff', { tabId }).catch((e) => {
-      // Not handed after all, unless it timed out: then it may be in front of
-      // them already. Left handed, `close` refused it and old extensions
-      // refused every command on it.
-      if (!e.timedOut) setHanded(tabId, was);
+      // Not handed after all, when the extension says it couldn't (too old,
+      // or no such tab). Anything else (a timeout, the profile dropping before
+      // the answer came) may have reached the user, so it stays handed. Left
+      // handed after a refusal, `close` refused the tab and old extensions
+      // every command on it.
+      if (/unknown op|no tab with id/i.test(e.message)) setHanded(tabId, was);
       if (/unknown op/.test(e.message)) throw new Error(`${describe(p)} has an older BrowserBear extension; browserbear reload, then try again`);
       // You closed the tab an agent had sent there: forget it, look again.
       if (typeof tab === 'string' && /no tab with id/i.test(e.message) && sentTo.delete(tabId)) return null;
@@ -3581,24 +3596,26 @@ const commands = {
   // here, only what the extension can see without one: it's their tab, and
   // they may be typing a password in it. `unknown` is "can't tell right now"
   // (a profile reconnecting), which is different from the tab having gone.
-  async handoffLook({ tab, text, thread }) {
+  async handoffLook({ tab, text, thread, gone }) {
     if (!profiles.size) return { unknown: true };
+    // A profile reconnecting lists no tabs for a moment, so one look without
+    // it isn't the tab gone: forgotten on the first, the handoff (and a Done
+    // already clicked) went with it for the rest of the wait. It goes on the
+    // look the CLI gives up on, by the CLI's count when it sends one.
+    const missing = () => {
+      const n = (Number.isInteger(gone) ? gone : goneLooks.get(tab) || 0) + 1;
+      goneLooks.set(tab, n);
+      if (n >= GONE_LOOKS) forgetTab(tab);
+      return { gone: true };
+    };
     let tabs;
     try {
       tabs = await call(await ownerOf(tab), 'tabs');
     } catch (e) {
-      return e.closed || /^no tab /.test(e.message) ? { gone: true } : { unknown: true };
+      return e.closed || /^no tab /.test(e.message) ? missing() : { unknown: true };
     }
     const t = tabs.find((x) => x.tabId === tab);
-    // A profile reconnecting lists no tabs for a moment, so one look without
-    // it isn't the tab gone: forgotten on the first, the handoff (and a Done
-    // already clicked) went with it for the rest of the wait. The CLI gives up
-    // after as many in a row.
-    if (!t) {
-      goneLooks.set(tab, (goneLooks.get(tab) || 0) + 1);
-      if (goneLooks.get(tab) >= GONE_LOOKS) forgetTab(tab);
-      return { gone: true };
-    }
+    if (!t) return missing();
     goneLooks.delete(tab);
     marks.waiting(tab, thread);
     // Moved back into BrowserBear's window: the agent's to pull forward again.

@@ -250,10 +250,11 @@ let ids = {};
 try {
   ids = JSON.parse(fs.readFileSync(IDS, 'utf8'));
 } catch {}
-// Far above any id Chrome gives a tab: the service keys tabs by id alone, and
-// from 1001 the agents' tab 1005 could be one of Mike's too, so a command for
-// one went to the other (2026-12 audit). Ids handed out before keep theirs.
-const FIRST_TAB = 1_000_000_000;
+// Past any id Chrome can give a tab (a SessionID, an int32): the service keys
+// tabs by id alone, and from 1001 the agents' tab 1005 could be one of Mike's
+// too, so a command for one went to the other (Dec 2026 audit). Ids handed
+// out before keep theirs.
+const FIRST_TAB = 2 ** 31;
 let nextTab = Math.max(FIRST_TAB, ...Object.values(ids).filter((n) => n > FIRST_TAB)) + 1;
 // Which thread has which page, kept so a restart of this host doesn't orphan them.
 const OWNERS = path.join(DIR, 'tab-threads.json');
@@ -473,20 +474,16 @@ function onEvent(m) {
 // What `handoff --wait` asks: is there still a sign-in form, and is this text
 // here? Yes or no only, as with the extension (probePage in
 // extension/background.js), and the same way: a one-time-code field counts as
-// a sign-in, and every frame is asked. Password-only and main-frame-only, a
-// 2FA step in a page whose address never changed read as the sign-in gone,
-// and the wait finished while the user was still typing the code.
+// a sign-in, and every frame is asked (probe below). Password-only and
+// main-frame-only, a 2FA step in a page whose address never changed read as
+// the sign-in gone, and the wait finished while the user typed the code.
 const PROBE = (text) => `(() => {
   const tidy = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase();
   const want = ${JSON.stringify(text ?? null)};
-  const docs = [document];
-  for (let i = 0; i < docs.length && i < 50; i++) {
-    for (const f of docs[i].querySelectorAll('iframe, frame')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} }
-  }
-  const fields = docs.flatMap((d) => [...d.querySelectorAll('input[type=password], input[autocomplete="one-time-code"]')]);
+  const fields = document.querySelectorAll('input[type=password], input[autocomplete="one-time-code"]');
   return {
-    signInForm: fields.some((f) => f.checkVisibility()),
-    text: want != null && docs.some((d) => tidy(d.body?.innerText || '').includes(tidy(want))),
+    signInForm: [...fields].some((f) => f.checkVisibility()),
+    text: want != null && tidy(document.body?.innerText || '').includes(tidy(want)),
   };
 })()`;
 
@@ -585,14 +582,29 @@ const ops = {
     return tabInfo(tab);
   },
 
-  // The page and each cross-origin frame in it; yes if any says yes. None
-  // that could be asked is null for both, not "no".
+  // Every frame, each in a world of BrowserBear's own: the page's session and
+  // each cross-origin frame's (set up first, as only `frames` did before, so a
+  // probe after a host restart missed them), and in each, every frame it runs
+  // (a frame from the same site on another port shares the page's process but
+  // not its document). Yes if any says yes; none that could be asked is null
+  // for both, not "no".
   async probe({ tabId, text }) {
     const tab = tabOf(tabId);
-    const main = await sessionFor(tab).catch(() => null);
-    const frames = [...frameSessions].filter(([, f]) => f.tabTarget === tab.targetId).map(([id]) => id);
-    const ask = (session) => browserCall('Runtime.evaluate', { expression: PROBE(text), returnByValue: true }, session, 5_000).then((r) => r?.result?.value ?? null, () => null);
-    const answers = (await Promise.all([main, ...frames].filter(Boolean).map(ask))).filter(Boolean);
+    const frames = await ops.frames({ tabId }).catch(() => []);
+    const sessions = [await sessionFor(tab).catch(() => null), ...frames.map((f) => f.sessionId)].filter(Boolean);
+    const ask = async (session) => {
+      const tree = await browserCall('Page.getFrameTree', {}, session, 5_000).catch(() => null);
+      const ids = [];
+      const walk = (n) => n && (ids.push(n.frame.id), (n.childFrames || []).forEach(walk));
+      walk(tree?.frameTree);
+      return Promise.all(ids.map(async (frameId) => {
+        const world = await browserCall('Page.createIsolatedWorld', { frameId, worldName: 'browserbear' }, session, 5_000).catch(() => null);
+        if (!world) return null;
+        const r = await browserCall('Runtime.evaluate', { expression: PROBE(text), returnByValue: true, contextId: world.executionContextId }, session, 5_000).catch(() => null);
+        return r?.result?.value ?? null;
+      }));
+    };
+    const answers = (await Promise.all(sessions.map(ask))).flat().filter(Boolean);
     if (!answers.length) return { signInForm: null, text: null };
     return { signInForm: answers.some((a) => a.signInForm), text: answers.some((a) => a.text) };
   },

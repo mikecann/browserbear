@@ -1,7 +1,7 @@
 // Random command lines through the CLI's argument reader.
 import assert from 'node:assert/strict';
 import { check, gen } from './prop.mjs';
-import { parse, argsFor, missingValue } from '../service/cli-args.mjs';
+import { parse, argsFor, flagError } from '../service/cli-args.mjs';
 
 const VALUE = ['profile', 'until-url', 'until-text', 'timeout', 'item', 'to', 'css', 'text', 'nth', 'reveal'];
 const BOOL = ['full', 'submit', 'replace', 'script', 'wait', 'id', 'user-tab'];
@@ -49,7 +49,7 @@ check('--flag=value reads the same as --flag value', gen.record({ k: gen.pick(VA
 
 check('a value flag left without its value is reported, never sent as true', gen.record({ k: gen.pick(VALUE), after: gen.pick([[], ['--full'], ['--submit', 'x']]) }), ({ k, after }) => {
   const { flags } = parse(['click', '12', `--${k}`, ...after]);
-  assert.match(missingValue(flags), new RegExp(`^--${k} needs `));
+  assert.match(flagError(flags), new RegExp(`^--${k} needs `));
 });
 
 check('argsFor never throws, and is null only for a command there is none of', cmdline, (c) => {
@@ -64,3 +64,13 @@ check('type sends every word after the ref, spaces and all', gen.array(plain, { 
   const { cmd, pos, flags } = parse(['type', '7', 'e3', '--', ...words]);
   assert.equal(argsFor(cmd, pos, flags).text, words.join(' '));
 });
+
+check('a flag that takes no value is refused one, so --user-tab=false is never a yes', gen.record({ k: gen.pick(BOOL), v: plain }), ({ k, v }) => {
+  const { flags } = parse(['close', '42', `--${k}=${v}`]);
+  assert.match(flagError(flags), new RegExp(`^--${k} takes no value`));
+});
+
+check('well-formed flags have nothing wrong with them', cmdline, (c) => {
+  const { flags } = parse(build(c).argv);
+  if (Object.values(flags).every((v) => v === true || (typeof v === 'string' && v.trim()))) assert.equal(flagError(flags), undefined);
+}, { runs: 1000 });

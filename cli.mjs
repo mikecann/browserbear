@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HOME, SOCKET, line, lineReader } from './service/wire.mjs';
 import { createHandoffWatch } from './service/handoff-wait.mjs';
-import { parse, argsFor, missingValue } from './service/cli-args.mjs';
+import { parse, argsFor, flagError } from './service/cli-args.mjs';
 
 const USAGE = `browserbear: let agents use your real Chrome profiles
 
@@ -174,7 +174,9 @@ async function handoffAndWait({ tab, untilUrl, untilText, timeoutS }) {
   let last = null;
   let goneFor = 0;
   while (Date.now() - start < timeoutS * 1000) {
-    const look = await request({ id: 1, cmd: 'handoffLook', args: { tab: tabId, text: untilText }, thread }).catch(() => ({ unknown: true }));
+    // goneFor: the looks in a row so far that didn't find it, so the service
+    // forgets the tab on the same look this gives up on.
+    const look = await request({ id: 1, cmd: 'handoffLook', args: { tab: tabId, text: untilText, gone: goneFor }, thread }).catch(() => ({ unknown: true }));
     if (look.textUnsupported) throw new Error(`this profile's BrowserBear extension is too old for --until-text; use --until-url, or update it`);
     goneFor = look.gone ? goneFor + 1 : 0;
     if (goneFor >= CLOSED_AFTER) {
@@ -294,8 +296,8 @@ if (cmd === 'agent-only') {
   process.exitCode = cmd && cmd !== 'help' ? 1 : 0;
 } else {
   try {
-    const missing = missingValue(flags);
-    if (missing) throw new Error(missing);
+    const bad = flagError(flags);
+    if (bad) throw new Error(bad);
     if (cmd === 'handoff' && (flags.wait || flags['until-url'] !== undefined || flags['until-text'] !== undefined)) {
       const timeoutS = flags.timeout === undefined ? DEFAULT_WAIT_S : Number(flags.timeout);
       if (!(timeoutS > 0)) throw new Error(`--timeout takes a number of seconds, not ${flags.timeout}`);

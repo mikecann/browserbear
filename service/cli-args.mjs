@@ -32,12 +32,16 @@ export function parse(argv) {
   return { cmd: pos.shift(), pos, flags };
 }
 
-// A flag that needs a value and didn't get one, or got an empty one: said
-// rather than sent on as `true` (a --profile of true used the default profile).
+// What's wrong with the flags, if anything. A flag that needs a value and
+// didn't get one, or got an empty one, is said rather than sent on as `true`
+// (a --profile of true used the default profile). One that takes no value
+// can't be given one: --user-tab=false would have been read as yes.
 const NEEDS = { nth: 'a number from 1', timeout: 'a number of seconds', reveal: 'the text of what opens it', to: 'a folder or file path', profile: 'a profile name, email or folder' };
-export function missingValue(flags) {
+export function flagError(flags) {
   const f = [...VALUE_FLAGS].find((k) => k !== 'group' && (flags[k] === true || (typeof flags[k] === 'string' && !flags[k].trim())));
-  return f && `--${f} needs ${NEEDS[f] || 'a value'}`;
+  if (f) return `--${f} needs ${NEEDS[f] || 'a value'}`;
+  const given = Object.keys(flags).find((k) => !VALUE_FLAGS.has(k) && flags[k] !== true);
+  return given && `--${given} takes no value (it was given "${flags[given]}")`;
 }
 
 const nth = (flags) => (flags.nth === undefined ? undefined : Number(flags.nth));

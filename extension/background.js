@@ -480,6 +480,7 @@ const ops = {
     await chrome.storage.session.set({ marks: all });
     if (markGen.get(tabId) !== gen) return true;
     await paint(tabId, mark);
+    if (mark) await keepCovered(tabId);
     return true;
   },
 
@@ -597,9 +598,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   const mark = (await markStore())[tabId];
   if (!mark) return;
   await paint(tabId, mark);
-  // The new page's pill is drawn showing. If it's meant to be out of the
-  // way (a cast to the Browser panel, a click), put it back out of the way.
-  if (covered.has(tabId)) await setMarkHidden(tabId, true);
+  await keepCovered(tabId);
 });
 
 // Tabs that closed this run, and why, as far as Chrome says: the last 100.
@@ -661,6 +660,17 @@ async function hideMark(tabId) {
   clearTimeout(c.timer);
   c.hiding ??= markStore().then((all) => tabId in all && setMarkHidden(tabId, true).then(() => true), () => false);
   await c.hiding;
+}
+
+// A pill drawn while a covered command is under way (a new page's, or a mark
+// that came then) is drawn showing: it goes out of the way too, and is marked
+// hidden so the command's end brings it back. Without that, a pill first drawn
+// mid-command stayed hidden for good.
+async function keepCovered(tabId) {
+  const c = covered.get(tabId);
+  if (!c) return;
+  c.hiding = Promise.resolve(true);
+  await setMarkHidden(tabId, true);
 }
 
 function showMarkSoon(tabId) {
@@ -1009,9 +1019,12 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
 }
 
 // tabId -> the attach under way, shared by commands that arrive together. A
-// detach meanwhile (release, handoff) cancels it, so the attach finishing
-// after can't count the tab attached when Chrome has let go: every command
-// then failed as "not attached" until 30 s of quiet.
+// detach meanwhile cancels it, so the attach finishing after can't count the
+// tab attached when Chrome has let go: every command then failed as "not
+// attached" until 30 s of quiet. Ours (release, handoff) fails the command
+// for good, worded so the service doesn't retry it: retried as a cut-off, a
+// goto attached again and navigated a tab just released. Chrome's own is
+// said as a cut-off, which the service does retry.
 const attaching = new Map();
 
 async function attach(tabId) {
@@ -1024,7 +1037,8 @@ async function attach(tabId) {
       attaching.set(tabId, a);
     }
     await a.done;
-    if (a.cancelled) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (let go of while attaching)`);
+    if (a.cancelled === 'ours') throw new Error(`BrowserBear let go of tab ${tabId} (released or handed over) as this command was starting, so it didn't run`);
+    if (a.cancelled) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (Chrome cut it off as it attached)`);
   }
   clearTimeout(attached.get(tabId));
   // A dialog waiting on an answer isn't idle.
@@ -1114,9 +1128,9 @@ async function mayClearFrames(tabId, frames) {
   return !!tab && bearWindow != null && tab.windowId === bearWindow;
 }
 
-function forgetFrames(tabId) {
+function forgetFrames(tabId, by = 'ours') {
   const a = attaching.get(tabId);
-  if (a) a.cancelled = true;
+  if (a) a.cancelled = by;
   attaching.delete(tabId);
   frameSessions.delete(tabId);
   autoAttached.delete(tabId);
@@ -1133,7 +1147,7 @@ async function detach(tabId) {
 }
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
-  forgetFrames(tabId);
+  forgetFrames(tabId, 'chrome');
   clearTimeout(attached.get(tabId));
   attached.delete(tabId);
   post({ type: 'event', event: 'detached', tabId, reason });
