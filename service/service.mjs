@@ -47,6 +47,13 @@ const tabState = new Map();
 const sentTo = new Map(); // tabId -> pages an agent opened or sent it to
 // The user's own tabs an agent has been let into, with claim or --user-tab.
 const claimed = new Set();
+// When this service last claimed or handed over each tab, so one taken since
+// its profile restarted isn't mistaken for one from before (see sinceRestart).
+const takenAt = new Map();
+const claim = (tabId) => {
+  claimed.add(tabId);
+  takenAt.set(tabId, Date.now());
+};
 // Tabs handed to the user that they haven't finished with. Kept here as well
 // as by the extension, because a tab handed over in Threadbear's Browser panel,
 // or in a profile with no other window to move it to, or a popup, stays where
@@ -77,6 +84,7 @@ const agentNow = new Set();
 // Extensions before this ignore frames and clear them anywhere.
 const KEEPS_FRAMES = '0.3.16';
 const setHanded = (tabId, on) => {
+  if (on) takenAt.set(tabId, Date.now());
   if (handed.has(tabId) === on) return;
   on ? handed.add(tabId) : handed.delete(tabId);
   try { fs.writeFileSync(HANDED, JSON.stringify([...handed]), { mode: 0o600 }); } catch (e) { log('cannot save handoffs:', e.message); }
@@ -367,6 +375,7 @@ async function whoseNow(tabId) {
   const tabs = await call(p, 'tabs');
   const t = tabs.find((x) => x.tabId === tabId);
   if (!t) throw await forgetIfSure(tabId);
+  if (claimed.has(tabId) || handed.has(tabId)) await sinceRestart(p);
   if (agentsTab(t)) sawTab(p.instance, t);
   if (handed.has(tabId)) return { who: 'handed', t, p };
   if (t.agent === undefined) return { who: bearTabs.has(tabId) ? 'agent' : null, t, p };
@@ -434,10 +443,10 @@ const SEEN_MAX = 300;
 const SEEN_DAYS_MS = 2 * 24 * 3600_000;
 const seen = (() => {
   try {
-    const { tabs, drops } = JSON.parse(fs.readFileSync(SEEN, 'utf8'));
-    return { tabs: new Map(tabs), drops: new Map(drops) };
+    const { tabs, drops, starts = [] } = JSON.parse(fs.readFileSync(SEEN, 'utf8'));
+    return { tabs: new Map(tabs), drops: new Map(drops), starts: new Map(starts) };
   } catch {
-    return { tabs: new Map(), drops: new Map() };
+    return { tabs: new Map(), drops: new Map(), starts: new Map() };
   }
 })();
 let seenTimer = null;
@@ -460,7 +469,7 @@ function writeSeen() {
   // Two days is plenty to explain a tab that went; older ones are dropped.
   const tabs = [...seen.tabs].filter(([, v]) => Date.now() - v.at < SEEN_DAYS_MS).sort((a, b) => a[1].at - b[1].at).slice(-SEEN_MAX);
   seen.tabs = new Map(tabs);
-  try { fs.writeFileSync(SEEN, JSON.stringify({ tabs, drops: [...seen.drops] }), { mode: 0o600 }); } catch (e) { log('cannot save seen tabs:', e.message); }
+  try { fs.writeFileSync(SEEN, JSON.stringify({ tabs, drops: [...seen.drops], starts: [...seen.starts] }), { mode: 0o600 }); } catch (e) { log('cannot save seen tabs:', e.message); }
 }
 // Only the page's address, not its query or fragment, where reset links and
 // sign-in redirects carry their tokens: this outlives the tab, on disk.
@@ -1632,6 +1641,7 @@ function forgetTab(tabId) {
   agentNow.delete(tabId);
   emulated.delete(tabId);
   goneLooks.delete(tabId);
+  takenAt.delete(tabId);
   setHanded(tabId, false);
 }
 
@@ -1643,6 +1653,28 @@ async function forgetIfSure(tabId) {
   const gone = await goneError(tabId);
   if (gone.sure) forgetTab(tabId);
   return gone;
+}
+
+// Chrome numbers tabs afresh each time it starts, so a claim or handoff from
+// before a restart passed to whatever tab got its number, when the service
+// stayed up: an agent could act in one of the user's own tabs as if it had
+// been lent. So before a claim or handoff is trusted, the profile is asked
+// when it last started (Chrome starting, or the profile opening again), and
+// if that's later than last time, the ones taken before it are forgotten.
+// Also asked a moment after each hello. Extensions too old to say, and the
+// agents' browser (whose tab ids aren't reused), are left as they were.
+async function sinceRestart(p) {
+  const started = await call(p, 'started', {}, 5_000).catch(() => null);
+  if (typeof started !== 'number' || seen.starts.get(p.instance) === started) return;
+  const before = seen.starts.get(p.instance);
+  seen.starts.set(p.instance, started);
+  saveSeen(true);
+  if (before == null || started < before) return;
+  for (const id of new Set([...claimed, ...handed])) {
+    if ((tabOwner.get(id) ?? seen.tabs.get(id)?.instance) !== p.instance || (takenAt.get(id) ?? 0) > started) continue;
+    log(`forgetting tab ${id} in ${describe(p)}: claimed or handed before it started again at ${clock(started)}`);
+    forgetTab(id);
+  }
 }
 
 async function orClosed(tabId, act) {
@@ -3246,7 +3278,7 @@ const commands = {
     remember(hits[0].p.instance, hits[0].t);
     if (!userTab) refuseOldOnHanded(hits[0].t.tabId, hits[0].p);
     args.noteTab = hits[0].t.tabId; // for the cleared-frame note
-    claimed.add(hits[0].t.tabId);
+    claim(hits[0].t.tabId);
     // Before the snapshot, which stops short at a JS dialog: a tab an agent
     // woke and the user then dragged out is theirs now (Codex's review).
     await unlessAgents(hits[0].t.tabId, { who: 'claimed', t: hits[0].t });
@@ -4033,7 +4065,7 @@ async function onClientMessage(conn, msg) {
       if (msg.cmd === 'close' && owner.who !== 'agent' && !args.userTab) throw refuseUserTab('close', args.tab, owner);
       if (ACTS.has(msg.cmd) && owner.who === 'user') {
         if (!args.userTab) throw refuseUserTab(msg.cmd, args.tab, owner);
-        claimed.add(args.tab);
+        claim(args.tab);
         owner.who = 'claimed';
       }
       // Only looking at one of the user's tabs doesn't mark it: an eval or a
@@ -4146,6 +4178,9 @@ const server = net.createServer((conn) => {
         // id, which onHostMessage drops.
         conn.write(line({ type: 'welcome', name: profile.name || null, email: profile.email || null, dir: profile.dir || null }));
         clearStaleMarks(profile).catch((e) => log('cannot clear stale marks in', describe(profile), e.message));
+        // A moment later: on Chrome's start the extension may say hello before
+        // its onStartup has noted the time.
+        setTimeout(() => profiles.get(p.instance) === p && sinceRestart(p).catch(() => {}), 3_000).unref();
         return;
       }
       if (role === 'host') return onHostMessage(profile, msg);
