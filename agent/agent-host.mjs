@@ -340,13 +340,15 @@ function writeState() {
 // still and an agent's cdp) each attached, and the first session was never
 // let go, so every dialog in the tab was reported twice.
 const attaching = new Map(); // targetId -> the attach in flight
+// The attach in flight first: its session is in `sessions` before Page.enable
+// has answered, and a command sent on it then ran on a page not set up yet.
 function sessionFor(tab, enableTimeoutMs) {
+  if (attaching.has(tab.targetId)) return attaching.get(tab.targetId);
   const have = sessions.get(tab.targetId);
   if (have) return Promise.resolve(have);
-  if (!attaching.has(tab.targetId)) {
-    attaching.set(tab.targetId, attach(tab, enableTimeoutMs).finally(() => attaching.delete(tab.targetId)));
-  }
-  return attaching.get(tab.targetId);
+  const p = attach(tab, enableTimeoutMs).finally(() => attaching.delete(tab.targetId));
+  attaching.set(tab.targetId, p);
+  return p;
 }
 
 async function attach(tab, enableTimeoutMs = 30_000) {
@@ -449,11 +451,20 @@ function onEvent(m) {
     browserCall('Target.setAutoAttach', AUTO_ATTACH, params.sessionId).catch(() => {});
     return;
   }
+  // A session that ends takes the frames under it: Chrome needn't say each
+  // child went, and `frames` kept listing them.
   if (method === 'Target.detachedFromTarget') {
-    frameSessions.delete(params.sessionId);
+    const gone = [params.sessionId];
+    for (let i = 0; i < gone.length; i++) {
+      frameSessions.delete(gone[i]);
+      for (const [id, f] of frameSessions) if (f.parent === gone[i]) gone.push(id);
+    }
     const targetId = sessionTarget.get(params.sessionId);
     sessionTarget.delete(params.sessionId);
-    if (targetId) sessions.delete(targetId);
+    if (targetId) {
+      sessions.delete(targetId);
+      dropFrames(targetId);
+    }
     return;
   }
   const targetId = sessionId && sessionTarget.get(sessionId);
@@ -647,9 +658,12 @@ const ops = {
 
   async detach({ tabId }) {
     const tab = tabOf(tabId);
+    // An attach under way would otherwise finish after this and stay.
+    await attaching.get(tab.targetId)?.catch(() => {});
     const session = sessions.get(tab.targetId);
     if (session) await browserCall('Target.detachFromTarget', { sessionId: session }).catch(() => {});
     sessions.delete(tab.targetId);
+    sessionTarget.delete(session);
     dropFrames(tab.targetId);
     return true;
   },

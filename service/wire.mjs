@@ -48,7 +48,8 @@ export function nativeReader(onMessage) {
       } catch {
         continue;
       }
-      onMessage(msg);
+      // A message is an object, as on the socket: a bare null threw in the host.
+      if (msg && typeof msg === 'object') onMessage(msg);
     }
   };
 }

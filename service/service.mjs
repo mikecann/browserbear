@@ -1094,18 +1094,28 @@ const INPUT_WAIT_MS = 8_000;
 // ids (see snapshot). Null if it can't be asked.
 const docOf = (tabId) => cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) => r?.frameTree?.frame?.loaderId ?? null, () => null);
 
+// Node ids are per renderer process, and a page on another site gets a new
+// process that counts from the start again: the last page's ref e8 ("A 7")
+// clicked the new page's "B 6", which had its id. So whatever hands out or
+// uses a ref first brings the tab's refs up to its document (a new loader;
+// the root's node id can be the same): a new one drops the last one's.
+// True if it had moved on. One that can't be asked changes nothing.
+async function syncDoc(tabId, doc) {
+  const s = state(tabId);
+  doc ??= await docOf(tabId);
+  if (!doc) return false;
+  const moved = !!s.doc && doc !== s.doc;
+  if (moved) s.refs.forget();
+  s.doc = doc;
+  return moved;
+}
+
 async function nodeFor(tabId, ref) {
   const s = state(tabId);
   const backendNodeId = s.refs.node(ref);
   if (!backendNodeId) throw new Error(`unknown ref ${ref} in tab ${tabId}; take a snapshot first`);
-  // The page went somewhere by itself since the last look: the ref may now
-  // name another element of the new page, so it isn't used.
-  const doc = s.doc && (await docOf(tabId));
-  if (doc && doc !== s.doc) {
-    s.refs.forget();
-    s.doc = doc;
-    throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
-  }
+  // The page went somewhere by itself since the last look.
+  if (await syncDoc(tabId)) throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
   return backendNodeId;
 }
 
@@ -1516,13 +1526,7 @@ async function snapshot(tabId, { full = false } = {}) {
     const refs = session ? { ref: (id) => s.refs.ref(frameNode(session, id)) } : s.refs;
     return compact(axNodes, refs, frame ? frames.get(frame).files : files, frame ? undefined : masked, inline, session ? undefined : clicks);
   };
-  // Node ids are per renderer process, and a page on another site gets a new
-  // process that counts from the start again: the last page's ref e8 ("A 7")
-  // clicked the new page's "B 6", which had its id. So a new document (a new
-  // loader; the root's node id can be the same) drops the last one's refs
-  // before this one's are numbered. One that can't be asked changes nothing.
-  if (doc && s.doc && doc !== s.doc) s.refs.forget();
-  if (doc) s.doc = doc;
+  await syncDoc(tabId, doc);
   const lines = linesFor(null, nodes);
   const out = full ? { full: true, text: lines.join('\n') } : diff(s.last, lines);
   s.last = lines;
@@ -1985,6 +1989,7 @@ async function resolveTarget(tabId, { ref, css, text, nth, peek = false, script 
     const where = host ? ` in [frame ${host}]` : '';
     const backendOf = async (o) => (o?.objectId ? frameNode(session, (await cdp(tabId, 'DOM.describeNode', { objectId: o.objectId }, undefined, session)).node.backendNodeId) : null);
     const node = await backendOf(slot('0'));
+    await syncDoc(tabId);
     const named = state(tabId).refs.ref(node);
     if (!info.hidden) return { node, ref: named, note: `(${named} is ${info.desc}${where})` };
     // eToro's collapsed side menu (19 Nov): hovering didn't show "Withdraw
@@ -3560,22 +3565,25 @@ const commands = {
     const tabId = typeof tab === 'number' ? tab : await agentTabFor(tab);
     const p = await ownerOf(tabId);
     panel.remember(tabId, thread, p.instance);
-    panel.handedOff(tabId, p.instance);
     const was = handed.has(tabId);
     setHanded(tabId, true);
     const t = await call(p, 'handoff', { tabId }).catch((e) => {
-      // Not handed after all, when the extension says it couldn't (too old,
-      // or no such tab). Anything else (a timeout, the profile dropping before
-      // the answer came) may have reached the user, so it stays handed. Left
-      // handed after a refusal, `close` refused the tab and old extensions
-      // every command on it.
-      if (/unknown op|no tab with id/i.test(e.message)) setHanded(tabId, was);
+      // Not handed after all when it never went, or the extension answered
+      // that it couldn't (too old, no such tab, Chrome refusing the move).
+      // A timeout or the profile dropping after it went may have reached the
+      // user, so that stays handed. Left handed after a refusal, `close`
+      // refused the tab and old extensions every command on it.
+      if (e.answered || e.notSent) setHanded(tabId, was);
       if (/unknown op/.test(e.message)) throw new Error(`${describe(p)} has an older BrowserBear extension; browserbear reload, then try again`);
       // You closed the tab an agent had sent there: forget it, look again.
-      if (typeof tab === 'string' && /no tab with id/i.test(e.message) && sentTo.delete(tabId)) return null;
+      if (typeof tab === 'string' && /no tab with id/i.test(e.message) && sentTo.has(tabId)) {
+        forgetTab(tabId);
+        return null;
+      }
       throw e;
     });
     if (!t) return commands.handoff({ tab, thread, wait });
+    panel.handedOff(tabId, p.instance);
     // The extension detached from it, which ended focus emulation there too.
     emulated.delete(tabId);
     marks.handedOff(tabId, thread);
@@ -3597,7 +3605,9 @@ const commands = {
   // they may be typing a password in it. `unknown` is "can't tell right now"
   // (a profile reconnecting), which is different from the tab having gone.
   async handoffLook({ tab, text, thread, gone }) {
-    if (!profiles.size) return { unknown: true };
+    // A look that can't tell breaks a run of gone ones, as in the CLI.
+    const unknown = () => (goneLooks.delete(tab), { unknown: true });
+    if (!profiles.size) return unknown();
     // A profile reconnecting lists no tabs for a moment, so one look without
     // it isn't the tab gone: forgotten on the first, the handoff (and a Done
     // already clicked) went with it for the rest of the wait. It goes on the
@@ -3612,7 +3622,7 @@ const commands = {
     try {
       tabs = await call(await ownerOf(tab), 'tabs');
     } catch (e) {
-      return e.closed || /^no tab /.test(e.message) ? missing() : { unknown: true };
+      return e.closed || /^no tab /.test(e.message) ? missing() : unknown();
     }
     const t = tabs.find((x) => x.tabId === tab);
     if (!t) return missing();
@@ -3628,7 +3638,7 @@ const commands = {
     // pages, so this look says nothing. Done doesn't care.
     if (text && !doneClicked) {
       const after = await call(await ownerOf(tab), 'tabs').then((all) => all.find((x) => x.tabId === tab)).catch(() => null);
-      if (!after || after.url !== t.url) return { unknown: true };
+      if (!after || after.url !== t.url) return unknown();
       Object.assign(t, { status: after.status, loadError: after.loadError });
     }
     return {
@@ -3774,7 +3784,7 @@ function onHostMessage(profile, msg) {
 }
 // A frame the extension left in a user's tab keeps it out until they're
 // done, so the waits that retry stop at once (keptOut), saying why.
-const hostError = (error) => Object.assign(new Error(error), KEPT_OUT.test(error) ? { keptOut: true } : {});
+const hostError = (error) => Object.assign(new Error(error), { answered: true }, KEPT_OUT.test(error) ? { keptOut: true } : {});
 // Looks at a handed tab in a row that didn't find it, before it's forgotten:
 // the CLI's CLOSED_AFTER.
 const goneLooks = new Map();
@@ -4086,7 +4096,7 @@ const server = net.createServer((conn) => {
         profile = { instance: msg.instance, email: msg.email, name: msg.name || known.name || menuNames.get(msg.email), menuName: menuNames.get(msg.email), dir: known.dir, browser: msg.browser, version: msg.version, extensionId: msg.extensionId, extensionName: msg.extensionName, conn };
         // A second hello on the same socket keeps the calls already out on it.
         const p = profile;
-        profile.calls = old?.conn === conn ? old.calls : createCalls({ write: (m) => conn.write(line(m)), label: () => describe(p), nextId: () => nextId++, makeError: hostError });
+        profile.calls = old?.conn === conn ? old.calls : createCalls({ write: (m) => conn.write(line(m)), label: () => describe(profiles.get(p.instance) ?? p), nextId: () => nextId++, makeError: hostError });
         profiles.set(msg.instance, profile);
         log('hello from', describe(profile), msg.version);
         const rivals = rivalCopies(profile);

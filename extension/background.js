@@ -1030,11 +1030,23 @@ const attaching = new Map();
 async function attach(tabId) {
   if (!attached.has(tabId)) {
     let a = attaching.get(tabId);
+    // One that was cancelled finishes undoing itself before a new one starts.
+    while (a?.cancelled) {
+      await a.done.catch(() => {});
+      a = attaching.get(tabId);
+    }
     if (!a) {
       forgetFrames(tabId);
-      a = { cancelled: false };
-      a.done = debuggerOn(tabId).finally(() => attaching.get(tabId) === a && attaching.delete(tabId));
-      attaching.set(tabId, a);
+      const me = { cancelled: false };
+      // Cancelled once Chrome had attached: let go again, or the debugger
+      // (and Chrome's bar) stayed on a tab just handed to the user, with no
+      // idle timer to take it off.
+      me.done = debuggerOn(tabId)
+        .then(async () => {
+          if (me.cancelled) await chrome.debugger.detach({ tabId }).catch(() => {});
+        })
+        .finally(() => attaching.get(tabId) === me && attaching.delete(tabId));
+      attaching.set(tabId, a = me);
     }
     await a.done;
     if (a.cancelled === 'ours') throw new Error(`BrowserBear let go of tab ${tabId} (released or handed over) as this command was starting, so it didn't run`);
@@ -1129,9 +1141,10 @@ async function mayClearFrames(tabId, frames) {
 }
 
 function forgetFrames(tabId, by = 'ours') {
+  // An attach under way is cancelled, not dropped: it lets go itself once
+  // Chrome answers, and commands after wait for that.
   const a = attaching.get(tabId);
-  if (a) a.cancelled = by;
-  attaching.delete(tabId);
+  if (a) a.cancelled ||= by;
   frameSessions.delete(tabId);
   autoAttached.delete(tabId);
   dialogs.delete(tabId);

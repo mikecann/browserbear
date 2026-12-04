@@ -27,19 +27,21 @@ const read = (makeReader, chunks) => {
 
 check('native messaging: every frame arrives whole, however the bytes are cut', gen.record({ msgs: messages, sizes }), ({ msgs, sizes }) => {
   const bytes = Buffer.concat(msgs.map(encodeNative));
-  assert.deepEqual(read(nativeReader, cut(bytes, sizes)), msgs);
+  // Only objects are messages: a bare null or number is dropped, as on the socket.
+  assert.deepEqual(read(nativeReader, cut(bytes, sizes)), msgs.filter((m) => m && typeof m === 'object'));
 }, { runs: 500 });
 
 check('native messaging: a frame that is not JSON is skipped, and the ones after it still arrive', gen.record({ before: messages, junk: gen.string({ chars: '{}[]"x,:', max: 8 }), after: messages, sizes }), ({ before, junk, after, sizes }) => {
-  let parsed = true;
-  try { JSON.parse(junk); } catch { parsed = false; }
+  let parsed;
+  try { parsed = JSON.parse(junk); } catch {}
+  const isMsg = parsed && typeof parsed === 'object';
   const head = Buffer.alloc(4);
   const body = Buffer.from(junk);
   head.writeUInt32LE(body.length);
   const bytes = Buffer.concat([...before.map(encodeNative), head, body, ...after.map(encodeNative)]);
   let got;
   assert.doesNotThrow(() => (got = read(nativeReader, cut(bytes, sizes))));
-  assert.deepEqual(got, [...before, ...(parsed ? [JSON.parse(junk)] : []), ...after]);
+  assert.deepEqual(got, [...before, ...(isMsg ? [parsed] : []), ...after].filter((m) => m && typeof m === 'object'));
 }, { runs: 300 });
 
 check('socket lines: every object arrives whole, however the bytes are cut (inside characters too)', gen.record({ msgs: messages, sizes }), ({ msgs, sizes }) => {

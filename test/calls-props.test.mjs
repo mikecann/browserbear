@@ -21,7 +21,7 @@ function fakeTimers() {
 }
 
 const step = gen.frequency([
-  [4, gen.record({ do: gen.constant('call'), tab: gen.int(1, 3), ms: gen.pick([1000, 5000, 30000]) })],
+  [4, gen.record({ do: gen.constant('call'), tab: gen.int(1, 3), ms: gen.pick([1000, 5000, 30000]), writeFails: gen.frequency([[9, gen.constant(false)], [1, gen.constant(true)]]) })],
   [4, gen.record({ do: gen.constant('answer'), which: gen.int(0, 12), ok: gen.bool })],
   [1, gen.record({ do: gen.constant('dialog'), tab: gen.int(1, 3) })],
   [2, gen.record({ do: gen.constant('advance'), ms: gen.pick([500, 2000, 10000, 40000]) })],
@@ -34,14 +34,18 @@ check('every call settles exactly once, the way the model says, and nothing is l
   const written = [];
   let ids = 100;
   let ended = false;
-  const calls = createCalls({ write: (m) => { assert.ok(!ended, 'wrote after the end'); written.push(m); }, label: () => 'Work', nextId: () => ids++, timers });
+  let writeFails = false;
+  const calls = createCalls({ write: (m) => { assert.ok(!ended, 'wrote after the end'); if (writeFails) throw new Error('EPIPE'); written.push(m); }, label: () => 'Work', nextId: () => ids++, timers });
   const model = []; // { id, tab, deadline, want: null | 'resolved' | 'rejected', got: [] }
   let clock = 0;
   for (const s of steps) {
     if (s.do === 'call') {
       const c = { tab: s.tab, deadline: clock + s.ms, want: null, got: [] };
-      if (ended) c.want = 'rejected';
+      // A socket that throws on write, or one that has ended: it fails now.
+      if (ended || s.writeFails) c.want = 'rejected';
       else c.id = ids;
+      if (s.writeFails && !ended) ids++;
+      writeFails = s.writeFails;
       calls.call('cdp', { tabId: s.tab }, s.ms).then((v) => c.got.push(['resolved', v]), (e) => c.got.push(['rejected', e.message]));
       model.push(c);
     } else if (s.do === 'answer') {
@@ -79,4 +83,5 @@ check('every call settles exactly once, the way the model says, and nothing is l
   assert.equal(timers.live.size, 0);
   for (const c of model) assert.equal(c.got.length, 1);
   assert.equal(written.length, model.filter((c) => c.id !== undefined).length);
+  void writeFails;
 }, { runs: 1000 });

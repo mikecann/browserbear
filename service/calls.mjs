@@ -23,7 +23,7 @@ export function createCalls({ write, label, nextId, makeError = (m) => new Error
       return ended;
     },
     call(op, args = {}, timeoutMs = 30_000) {
-      if (ended) return Promise.reject(new Error(ended));
+      if (ended) return Promise.reject(Object.assign(new Error(ended), { notSent: true }));
       const id = nextId();
       return new Promise((resolve, reject) => {
         const timer = timers.setTimeout(() => {
@@ -31,7 +31,12 @@ export function createCalls({ write, label, nextId, makeError = (m) => new Error
           reject(Object.assign(new Error(`${op} timed out after ${timeoutMs / 1000}s in ${label()}`), { timedOut: true }));
         }, timeoutMs);
         pending.set(id, { resolve, reject, timer, tabId: args.tabId });
-        write({ id, op, args });
+        try {
+          write({ id, op, args });
+        } catch (e) {
+          take(id);
+          reject(Object.assign(e, { notSent: true }));
+        }
       });
     },
     // An answer: { id, ok, result } or { id, ok: false, error }. A late or
