@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HOME, SOCKET, line, lineReader } from './service/wire.mjs';
 import { createHandoffWatch } from './service/handoff-wait.mjs';
+import { parse, argsFor, missingValue } from './service/cli-args.mjs';
 
 const USAGE = `browserbear: let agents use your real Chrome profiles
 
@@ -114,77 +115,6 @@ names also work from Chrome's Profiles menu. A profile that isn't connected is o
 browserbear profiles shows what works. --profile agent is the agents' own browser (Helium, else Chrome), with
 its own sign-ins, started when first asked for; fill only works there.`;
 
-function parse(argv) {
-  const flags = {};
-  const pos = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      // --group is gone (Chrome kept every group on the bookmarks bar), but
-      // still eats its value so old commands don't read it as a URL.
-      if (next !== undefined && !next.startsWith('--') && ['profile', 'group', 'until-url', 'until-text', 'timeout', 'item', 'to', 'css', 'text', 'nth', 'reveal'].includes(key)) flags[key] = argv[++i];
-      else flags[key] = true;
-    } else pos.push(a);
-  }
-  return { cmd: pos.shift(), pos, flags };
-}
-
-function argsFor(cmd, pos, flags) {
-  const [a, b, ...rest] = pos;
-  const p = { profile: flags.profile };
-  switch (cmd) {
-    case 'profiles':
-    case 'status':
-    case 'reload':
-      return p;
-    case 'tabs':
-      return p;
-    case 'open':
-      return { ...p, url: a };
-    case 'claim':
-      return { ...p, match: pos.join(' ') };
-    case 'snap':
-      return { tab: a, full: !!flags.full };
-    case 'click':
-    case 'hover':
-      return { tab: a, ref: b, css: flags.css, text: flags.text, nth: flags.nth === undefined ? undefined : flags.nth === true ? NaN : Number(flags.nth), script: cmd === 'click' && !!flags.script, reveal: cmd === 'click' ? flags.reveal : undefined };
-    case 'type':
-      return { tab: a, ref: b === '-' ? undefined : b, text: rest.join(' '), submit: !!flags.submit, replace: !!flags.replace };
-    case 'key':
-      return { tab: a, key: b };
-    case 'goto':
-      return { tab: a, url: b };
-    case 'fill':
-      return { tab: a, item: flags.item, submit: !!flags.submit };
-    case 'read':
-    case 'show':
-    case 'focus':
-    case 'handoff':
-    case 'close':
-    case 'release':
-      return { tab: a };
-    case 'shot':
-      return { tab: a, file: b && path.resolve(b) };
-    case 'eval':
-      return { tab: a, js: [b, ...rest].join(' ') };
-    case 'cdp':
-      return { tab: a, method: b, params: rest[0] };
-    case 'upload':
-      // Resolved here, from where the agent is: the service runs in BrowserBear's folder.
-      return { tab: a, ref: b, files: rest.map((f) => path.resolve(f)) };
-    case 'download':
-      return { tab: a, url: b, filename: rest[0] };
-    case 'secret':
-      return { tab: a, ref: b, css: flags.css, text: flags.text, nth: flags.nth === undefined ? undefined : flags.nth === true ? NaN : Number(flags.nth) };
-    case 'dialog':
-      return { tab: a, action: b, text: rest.join(' ') || undefined };
-    default:
-      return null;
-  }
-}
-
 function request(msg, { attempt = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const s = net.createConnection(SOCKET);
@@ -270,7 +200,6 @@ async function handoffAndWait({ tab, untilUrl, untilText, timeoutS }) {
 // shouldn't get to replace a file of the agent's (Codex review, 16 Nov). A
 // file path that's already there is an error, never overwritten.
 function moveTo(from, to) {
-  if (to === true) throw new Error('--to needs a folder or file path');
   let dest = path.resolve(to);
   const intoDir = to.endsWith('/') || fs.statSync(dest, { throwIfNoEntry: false })?.isDirectory();
   if (intoDir) fs.mkdirSync(dest, { recursive: true });
@@ -362,15 +291,16 @@ if (cmd === 'agent-only') {
   process.exitCode = cmd && cmd !== 'help' ? 1 : 0;
 } else {
   try {
+    const missing = missingValue(flags);
+    if (missing) throw new Error(missing);
     if (cmd === 'handoff' && (flags.wait || flags['until-url'] !== undefined || flags['until-text'] !== undefined)) {
       const timeoutS = flags.timeout === undefined ? DEFAULT_WAIT_S : Number(flags.timeout);
       if (!(timeoutS > 0)) throw new Error(`--timeout takes a number of seconds, not ${flags.timeout}`);
-      for (const f of ['until-url', 'until-text']) if (flags[f] === true || flags[f]?.trim() === '') throw new Error(`--${f} needs a value`);
       process.exitCode = await handoffAndWait({ tab: args.tab, untilUrl: flags['until-url'], untilText: flags['until-text'], timeoutS });
     } else {
       // Which Threadbear thread is asking, so the tabs it uses carry its name
       // (service/marks.mjs). Unset outside Threadbear: the tab says "agent".
-      if (cmd === 'secret' && (typeof flags.to !== 'string' || !flags.to)) throw new Error('secret needs --to <file> to write the key to, e.g. --to ~/.config/gemini/api-key');
+      if (cmd === 'secret' && !flags.to) throw new Error('secret needs --to <file> to write the key to, e.g. --to ~/.config/gemini/api-key');
       const result = await request({ id: 1, cmd, args, thread });
       if (cmd === 'secret') {
         if (typeof result?.secret !== 'string') throw new Error('the BrowserBear service is older than this command; try again in a few seconds, once it has restarted');

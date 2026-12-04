@@ -17,17 +17,37 @@ export function encodeNative(msg) {
   return Buffer.concat([head, body]);
 }
 
-// Feed it chunks from stdin; it calls onMessage once per complete frame.
+// Feed it chunks from stdin; it calls onMessage once per complete frame. Pieces
+// are kept apart until a frame is all there, so a big screenshot coming in 64 KB
+// at a time isn't copied again for every piece. A frame that isn't JSON is
+// skipped, as on the socket: thrown, it took the host down with it.
 export function nativeReader(onMessage) {
-  let buf = Buffer.alloc(0);
+  let pieces = [];
+  let have = 0;
+  let want = 4; // bytes needed before there's anything to do
   return (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
-    while (buf.length >= 4) {
+    pieces.push(chunk);
+    have += chunk.length;
+    while (have >= want) {
+      let buf = pieces.length === 1 ? pieces[0] : Buffer.concat(pieces, have);
       const len = buf.readUInt32LE(0);
-      if (buf.length < 4 + len) break;
+      if (buf.length < 4 + len) {
+        pieces = [buf];
+        want = 4 + len;
+        break;
+      }
       const body = buf.subarray(4, 4 + len);
       buf = buf.subarray(4 + len);
-      onMessage(JSON.parse(body.toString('utf8')));
+      pieces = buf.length ? [buf] : [];
+      have = buf.length;
+      want = 4;
+      let msg;
+      try {
+        msg = JSON.parse(body.toString('utf8'));
+      } catch {
+        continue;
+      }
+      onMessage(msg);
     }
   };
 }
