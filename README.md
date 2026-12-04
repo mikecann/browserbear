@@ -328,6 +328,12 @@ npm test
 The end-to-end test plays the extension over native messaging to the real host, which
 starts the real service, which the real CLI talks to. No Chrome needed.
 
+The `*-props.test.mjs` files are random tests: each tries a few hundred generated cases
+(wire framing cut at every point, snapshot diffs, handoff waits, calls racing timeouts
+and disconnects, command lines) and shrinks a failure to the smallest case that still
+fails, printing the seed. `PROP_SEED=<seed>` replays it and `PROP_RUNS=<n>` changes how
+many cases each tries. The helper, `test/prop.mjs`, has no dependencies.
+
 ## Keys shown in a page
 
 `browserbear secret <tab> <ref> --to <file>` takes an API key or token a page

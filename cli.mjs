@@ -113,7 +113,10 @@ A profile is its whole Chrome name, email or folder, in any case: "Work", "you@c
 open and tabs print the profile they actually used. Folders need Chrome's profile list, which macOS can block;
 names also work from Chrome's Profiles menu. A profile that isn't connected is opened in Chrome for you.
 browserbear profiles shows what works. --profile agent is the agents' own browser (Helium, else Chrome), with
-its own sign-ins, started when first asked for; fill only works there.`;
+its own sign-ins, started when first asked for; fill only works there.
+
+A flag's value goes after it or after =: --profile Work, --profile=Work. After a lone --, everything is
+text, flags too: browserbear type 12 e3 -- --not-a-flag`;
 
 function request(msg, { attempt = 0 } = {}) {
   return new Promise((resolve, reject) => {
