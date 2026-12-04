@@ -669,8 +669,9 @@ async function hideMark(tabId) {
 async function keepCovered(tabId) {
   const c = covered.get(tabId);
   if (!c) return;
-  c.hiding = Promise.resolve(true);
-  await setMarkHidden(tabId, true);
+  // The promise is the hiding itself, so a command after waits for it.
+  c.hiding = setMarkHidden(tabId, true).then(() => true);
+  await c.hiding;
 }
 
 function showMarkSoon(tabId) {
@@ -1048,8 +1049,12 @@ async function attach(tabId) {
         .finally(() => attaching.get(tabId) === me && attaching.delete(tabId));
       attaching.set(tabId, a = me);
     }
-    await a.done;
+    // Checked even when the attach failed: letting go mid-attach can fail its
+    // Page.enable as "not attached", which the service would send again, into
+    // a tab just released or handed over (Codex's and Gemini's reviews).
+    const failed = await a.done.then(() => null, (e) => e);
     if (a.cancelled === 'ours') throw new Error(`BrowserBear let go of tab ${tabId} (released or handed over) as this command was starting, so it didn't run`);
+    if (failed) throw failed;
     if (a.cancelled) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (Chrome cut it off as it attached)`);
   }
   clearTimeout(attached.get(tabId));
@@ -1143,8 +1148,10 @@ async function mayClearFrames(tabId, frames) {
 function forgetFrames(tabId, by = 'ours') {
   // An attach under way is cancelled, not dropped: it lets go itself once
   // Chrome answers, and commands after wait for that.
+  // Ours wins over Chrome's: a release after Chrome cut it off still means
+  // the command mustn't be sent again.
   const a = attaching.get(tabId);
-  if (a) a.cancelled ||= by;
+  if (a && (by === 'ours' || !a.cancelled)) a.cancelled = by;
   frameSessions.delete(tabId);
   autoAttached.delete(tabId);
   dialogs.delete(tabId);
@@ -1154,6 +1161,11 @@ async function detach(tabId) {
   forgetFrames(tabId);
   clearTimeout(attached.get(tabId));
   attached.delete(tabId);
+  // An attach still under way lets go itself once it's on; waited for (a
+  // little), so a handoff doesn't put the tab in front of the user and then
+  // get Chrome's debugging bar and a Page.enable after (Gemini's review).
+  const a = attaching.get(tabId);
+  if (a) await Promise.race([a.done.catch(() => {}), new Promise((r) => setTimeout(r, 2_000))]);
   // Even when not remembered: a worker restarted since attaching forgets, and
   // release then left Chrome's bar up. Detaching a tab we're not on just fails.
   await chrome.debugger.detach({ tabId }).catch(() => {});

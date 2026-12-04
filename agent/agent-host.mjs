@@ -461,7 +461,8 @@ function onEvent(m) {
     }
     const targetId = sessionTarget.get(params.sessionId);
     sessionTarget.delete(params.sessionId);
-    if (targetId) {
+    // Only while it's still the tab's session: a newer one has frames of its own.
+    if (targetId && sessions.get(targetId) === params.sessionId) {
       sessions.delete(targetId);
       dropFrames(targetId);
     }
@@ -598,13 +599,16 @@ const ops = {
   // probe after a host restart missed them), and in each, every frame it runs
   // (a frame from the same site on another port shares the page's process but
   // not its document). Yes if any says yes; none that could be asked is null
-  // for both, not "no".
+  // for both, not "no". A sign-in form is null too when any frame couldn't be
+  // asked: one mid-navigation to its one-time-code step made the whole tab
+  // "no sign-in form", which ends a handoff (Codex's review).
   async probe({ tabId, text }) {
     const tab = tabOf(tabId);
     const frames = await ops.frames({ tabId }).catch(() => []);
     const sessions = [await sessionFor(tab).catch(() => null), ...frames.map((f) => f.sessionId)].filter(Boolean);
     const ask = async (session) => {
       const tree = await browserCall('Page.getFrameTree', {}, session, 5_000).catch(() => null);
+      if (!tree) return [null];
       const ids = [];
       const walk = (n) => n && (ids.push(n.frame.id), (n.childFrames || []).forEach(walk));
       walk(tree?.frameTree);
@@ -615,9 +619,13 @@ const ops = {
         return r?.result?.value ?? null;
       }));
     };
-    const answers = (await Promise.all(sessions.map(ask))).flat().filter(Boolean);
+    // Text is only waited on to show up, so a frame that couldn't be asked
+    // leaves it at no, as before.
+    const all = (await Promise.all(sessions.map(ask))).flat();
+    const answers = all.filter(Boolean);
     if (!answers.length) return { signInForm: null, text: null };
-    return { signInForm: answers.some((a) => a.signInForm), text: answers.some((a) => a.text) };
+    const signInForm = answers.some((a) => a.signInForm) || (answers.length < all.length ? null : false);
+    return { signInForm, text: answers.some((a) => a.text) };
   },
 
   async cdp({ tabId, method, params, sessionId, timeoutMs }) {
@@ -661,10 +669,14 @@ const ops = {
     // An attach under way would otherwise finish after this and stay.
     await attaching.get(tab.targetId)?.catch(() => {});
     const session = sessions.get(tab.targetId);
-    if (session) await browserCall('Target.detachFromTarget', { sessionId: session }).catch(() => {});
+    if (!session) return true;
+    // Forgotten before Chrome is asked, not after: a command meanwhile then
+    // attaches afresh rather than use the one going, and the answer coming
+    // back can't wipe that newer session (Codex's and Gemini's reviews).
     sessions.delete(tab.targetId);
     sessionTarget.delete(session);
     dropFrames(tab.targetId);
+    await browserCall('Target.detachFromTarget', { sessionId: session }).catch(() => {});
     return true;
   },
 

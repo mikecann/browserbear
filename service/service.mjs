@@ -322,7 +322,7 @@ async function ownerOf(tabId) {
       return agent;
     }
     // One of the agent's that has gone gets told why, not refused.
-    if (seen.tabs.get(tabId)?.instance === AGENT_INSTANCE) throw await goneError(tabId);
+    if (seen.tabs.get(tabId)?.instance === AGENT_INSTANCE) throw await forgetIfSure(tabId);
     throw agentOnlyRefusal(`it won't work in tab ${tabId}, which isn't in the agent's Chrome`);
   }
   const known = profiles.get(tabOwner.get(tabId));
@@ -343,7 +343,9 @@ async function ownerOf(tabId) {
   // A profile that didn't answer may have it: that's not a tab that closed
   // (handoff --wait would end, saying you'd closed it).
   if (unanswered.length) throw unanswered[0];
-  throw await goneError(tabId);
+  // After a service restart a handoff kept on disk has no owner here, and the
+  // closed tab's handoff stayed until a plain `tabs`.
+  throw await forgetIfSure(tabId);
 }
 
 // Whose a tab is: 'agent' when an agent opened it and still has it (it's in
@@ -1099,10 +1101,10 @@ const docOf = (tabId) => cdp(tabId, 'Page.getFrameTree', {}, PROBE_MS).then((r) 
 // clicked the new page's "B 6", which had its id. So whatever hands out or
 // uses a ref first brings the tab's refs up to its document (a new loader;
 // the root's node id can be the same): a new one drops the last one's.
-// True if it had moved on. One that can't be asked changes nothing.
+// True if it had moved on. One that can't be asked (null) changes nothing.
 async function syncDoc(tabId, doc) {
   const s = state(tabId);
-  doc ??= await docOf(tabId);
+  if (doc === undefined) doc = await docOf(tabId);
   if (!doc) return false;
   const moved = !!s.doc && doc !== s.doc;
   if (moved) s.refs.forget();
@@ -1114,8 +1116,9 @@ async function nodeFor(tabId, ref) {
   const s = state(tabId);
   const backendNodeId = s.refs.node(ref);
   if (!backendNodeId) throw new Error(`unknown ref ${ref} in tab ${tabId}; take a snapshot first`);
-  // The page went somewhere by itself since the last look.
-  if (await syncDoc(tabId)) throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
+  // The page went somewhere by itself since the last look. Asked again after,
+  // as a snap meanwhile can have moved the refs on to a new page itself.
+  if ((await syncDoc(tabId)) || s.refs.node(ref) !== backendNodeId) throw new Error(`that ref is from a page tab ${tabId} has since left; snap ${tabId} for fresh refs`);
   return backendNodeId;
 }
 
@@ -1497,12 +1500,15 @@ async function clickables(tabId) {
   return out;
 }
 
-async function snapshot(tabId, { full = false } = {}) {
+async function snapshot(tabId, { full = false, retried = false } = {}) {
   const s = state(tabId);
   // A JS dialog freezes the page, so every other call would just time out.
   if (s.dialog) return `tab ${tabId}\n${dialogLine(tabId, s.dialog)}`;
   await wake(tabId);
   await cdp(tabId, 'Page.enable');
+  // Asked before the reads as well as alongside them: a page that changed
+  // in between could have its nodes kept under the next page's document.
+  const before = await docOf(tabId);
   const [{ nodes }, files, frames, clicks, doc] = await Promise.all([
     cdp(tabId, 'Accessibility.getFullAXTree'),
     fileInputs(tabId),
@@ -1510,6 +1516,10 @@ async function snapshot(tabId, { full = false } = {}) {
     clickables(tabId),
     docOf(tabId),
   ]);
+  if (before && doc && before !== doc) {
+    if (retried) throw new Error(`tab ${tabId} kept changing page while it was being read; snap ${tabId} again once it has loaded`);
+    return snapshot(tabId, { full, retried: true });
+  }
   const masked = (await stillFilled(tabId)) || undefined;
   // Each cross-origin iframe's controls go where the iframe is in its parent,
   // numbered from the same refs as the page's own.
@@ -1526,7 +1536,7 @@ async function snapshot(tabId, { full = false } = {}) {
     const refs = session ? { ref: (id) => s.refs.ref(frameNode(session, id)) } : s.refs;
     return compact(axNodes, refs, frame ? frames.get(frame).files : files, frame ? undefined : masked, inline, session ? undefined : clicks);
   };
-  await syncDoc(tabId, doc);
+  await syncDoc(tabId, doc ?? before);
   const lines = linesFor(null, nodes);
   const out = full ? { full: true, text: lines.join('\n') } : diff(s.last, lines);
   s.last = lines;
@@ -1955,6 +1965,9 @@ async function resolveTarget(tabId, { ref, css, text, nth, peek = false, script 
   if (!css && !text) throw new Error('say what to act on: a ref from browserbear snap (e12), --css <selector> or --text <text>');
   const expression = `(${FIND})(${JSON.stringify(css || null)}, ${JSON.stringify(text || null)}, ${nth || 0}, ${peek})`;
   const used = new Set([null]); // the sessions with objects to let go of
+  // The page found in has to be the one the ref is handed out for: one that
+  // changed between gave the last page's node id under the new page's refs.
+  const before = await docOf(tabId);
   try {
     let hit = await findIn(tabId, expression, null);
     // Not drawn in the page itself: then in its iframes. Google Drive's share
@@ -1989,7 +2002,9 @@ async function resolveTarget(tabId, { ref, css, text, nth, peek = false, script 
     const where = host ? ` in [frame ${host}]` : '';
     const backendOf = async (o) => (o?.objectId ? frameNode(session, (await cdp(tabId, 'DOM.describeNode', { objectId: o.objectId }, undefined, session)).node.backendNodeId) : null);
     const node = await backendOf(slot('0'));
-    await syncDoc(tabId);
+    const after = await docOf(tabId);
+    if (before && after && before !== after) throw new Error(`tab ${tabId} went to another page while ${what(css, text)} was being found there, so nothing was done; look again`);
+    await syncDoc(tabId, after ?? before);
     const named = state(tabId).refs.ref(node);
     if (!info.hidden) return { node, ref: named, note: `(${named} is ${info.desc}${where})` };
     // eToro's collapsed side menu (19 Nov): hovering didn't show "Withdraw
@@ -3565,15 +3580,25 @@ const commands = {
     const tabId = typeof tab === 'number' ? tab : await agentTabFor(tab);
     const p = await ownerOf(tabId);
     panel.remember(tabId, thread, p.instance);
-    const was = handed.has(tabId);
+    // Two at once on one tab share this: put back as it was before the first,
+    // and only once the last has finished with none of them having gone.
+    // Each on its own undid the other: a refused one after one that went
+    // took the tab's handoff away (Codex's and Gemini's reviews).
+    const out = handoffsOut.get(tabId) ?? { was: handed.has(tabId), n: 0, went: false };
+    handoffsOut.set(tabId, out);
+    out.n++;
     setHanded(tabId, true);
-    const t = await call(p, 'handoff', { tabId }).catch((e) => {
+    const t = await call(p, 'handoff', { tabId }).then((r) => ((out.went = true), r)).catch((e) => {
       // Not handed after all when it never went, or the extension answered
       // that it couldn't (too old, no such tab, Chrome refusing the move).
       // A timeout or the profile dropping after it went may have reached the
       // user, so that stays handed. Left handed after a refusal, `close`
       // refused the tab and old extensions every command on it.
-      if (e.answered || e.notSent) setHanded(tabId, was);
+      if (!(e.answered || e.notSent)) out.went = true;
+      if (--out.n === 0 && handoffsOut.get(tabId) === out) {
+        handoffsOut.delete(tabId);
+        if (!out.went) setHanded(tabId, out.was);
+      }
       if (/unknown op/.test(e.message)) throw new Error(`${describe(p)} has an older BrowserBear extension; browserbear reload, then try again`);
       // You closed the tab an agent had sent there: forget it, look again.
       if (typeof tab === 'string' && /no tab with id/i.test(e.message) && sentTo.has(tabId)) {
@@ -3582,6 +3607,7 @@ const commands = {
       }
       throw e;
     });
+    if (t && --out.n === 0 && handoffsOut.get(tabId) === out) handoffsOut.delete(tabId);
     if (!t) return commands.handoff({ tab, thread, wait });
     panel.handedOff(tabId, p.instance);
     // The extension detached from it, which ended focus emulation there too.
@@ -3612,17 +3638,20 @@ const commands = {
     // it isn't the tab gone: forgotten on the first, the handoff (and a Done
     // already clicked) went with it for the rest of the wait. It goes on the
     // look the CLI gives up on, by the CLI's count when it sends one.
-    const missing = () => {
+    // Even then only when it surely closed: a profile whose host is down past
+    // the reconnect grace looks the same, and its tab kept no protection
+    // when it came back (Codex's review).
+    const missing = async (e) => {
       const n = (Number.isInteger(gone) ? gone : goneLooks.get(tab) || 0) + 1;
       goneLooks.set(tab, n);
-      if (n >= GONE_LOOKS) forgetTab(tab);
+      if (n >= GONE_LOOKS && (typeof e?.sure === 'boolean' ? e.sure : (await goneError(tab)).sure)) forgetTab(tab);
       return { gone: true };
     };
     let tabs;
     try {
       tabs = await call(await ownerOf(tab), 'tabs');
     } catch (e) {
-      return e.closed || /^no tab /.test(e.message) ? missing() : unknown();
+      return e.closed || /^no tab /.test(e.message) ? missing(e) : unknown();
     }
     const t = tabs.find((x) => x.tabId === tab);
     if (!t) return missing();
@@ -3788,6 +3817,8 @@ const hostError = (error) => Object.assign(new Error(error), { answered: true },
 // Looks at a handed tab in a row that didn't find it, before it's forgotten:
 // the CLI's CLOSED_AFTER.
 const goneLooks = new Map();
+// tabId -> the handoffs under way on it: { was handed before, n, whether any went }.
+const handoffsOut = new Map();
 const GONE_LOOKS = 5;
 const KEPT_OUT = /is open in tab \d+, which is the user's to work in/;
 
@@ -4037,7 +4068,11 @@ async function onClientMessage(conn, msg) {
       // So the next page loads unthrottled. Straight to Chrome, with no look at
       // the page first: goto is the way out of a page that's stuck, and a look
       // would wait 20 s on it and then block the navigation (Codex's review).
-      await emulateFocus(args.tab).catch(() => {});
+      // Not when the extension let go of the tab as it attached: it was
+      // released or handed over, and goto would attach again (Codex's review).
+      await emulateFocus(args.tab).catch((e) => {
+        if (/BrowserBear let go of tab/.test(e.message)) throw e;
+      });
     }
     // An agent watching a handed tab with eval every few seconds kept the
     // debugger on Stripe's for ten minutes while Mike was to make a key there
