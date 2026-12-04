@@ -4,18 +4,17 @@
 // It never exits on its own while Chrome is connected, because an open port is
 // what keeps the extension's service worker awake.
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HOME, LOGS, SOCKET, encodeNative, line, lineReader, nativeReader } from '../service/wire.mjs';
+import { HOME, LOGS, encodeNative, line, nativeReader, serviceLink } from '../service/wire.mjs';
 
 fs.mkdirSync(LOGS, { recursive: true, mode: 0o700 });
 const logFile = fs.createWriteStream(path.join(LOGS, 'host.log'), { flags: 'a' });
 // stdout belongs to Chrome, so nothing may be printed: log to the file only.
 const log = (...a) => logFile.write(`${new Date().toISOString()} [${process.pid}] ${a.join(' ')}\n`);
 
-let sock = null;
+let link = { sock: null };
 let hello = null; // resent on every reconnect, so a restarted service knows us
 const queue = [];
 // Chrome starts the host with the caller's origin, so even an extension too
@@ -29,7 +28,7 @@ process.stdin.on(
       msg = { ...msg, extensionId: msg.extensionId || extensionId };
       hello = msg;
     }
-    if (sock) sock.write(line(msg));
+    if (link.sock) link.sock.write(line(msg));
     else queue.push(msg);
   }),
 );
@@ -46,7 +45,7 @@ const toChrome = (msg) => {
   const frame = encodeNative(msg);
   if (frame.length - 4 <= CHROME_MAX) return process.stdout.write(frame);
   log('too big for Chrome:', msg.op, frame.length);
-  if (msg.id != null && sock) sock.write(line({ id: msg.id, ok: false, error: `${msg.op} is too big to send to Chrome (${Math.ceil(frame.length / 1024)} KB; it takes 1 MB at most)` }));
+  if (msg.id != null && link.sock) link.sock.write(line({ id: msg.id, ok: false, error: `${msg.op} is too big to send to Chrome (${Math.ceil(frame.length / 1024)} KB; it takes 1 MB at most)` }));
 };
 // Tells the extension's setup page how far the chain gets. The first one also
 // proves Chrome managed to start this host.
@@ -70,31 +69,24 @@ function startService() {
   spawn(process.execPath, [service], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
 }
 
-function connect(delay = 0) {
-  setTimeout(() => {
-    const s = net.createConnection(SOCKET);
-    s.on('connect', () => {
+function connect() {
+  link = serviceLink({
+    onConnect(s) {
       log('connected to service');
-      // Back to a quick retry next time: left doubled, a host took 5 s to come
-      // back after every restart once the service had restarted a few times.
-      delay = 0;
-      sock = s;
       sayService(true);
       if (hello) s.write(line(hello));
       for (const m of queue.splice(0)) if (m !== hello) s.write(line(m));
-    });
-    s.on('data', lineReader(toChrome));
-    s.on('error', (e) => {
+    },
+    onMessage: toChrome,
+    onError(e) {
       if (e.code === 'ENOENT' || e.code === 'ECONNREFUSED') startService();
       else log('socket error', e.message);
-    });
-    s.on('close', () => {
-      if (sock === s) log('service went away');
-      sock = null;
+    },
+    onClose(wasUp) {
+      if (wasUp) log('service went away');
       sayService(false);
-      connect(Math.min(5000, delay * 2 || 250));
-    });
-  }, delay);
+    },
+  });
 }
 
 log('host up', process.argv.slice(2).join(' '));

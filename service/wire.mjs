@@ -1,6 +1,7 @@
 // The two wire formats BrowserBear speaks, and where its files live.
 //  - Chrome native messaging: 4-byte little-endian length, then JSON.
 //  - Everything on the local socket: one JSON object per line.
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -83,3 +84,30 @@ export function lineReader(onMessage) {
 }
 
 export const line = (msg) => JSON.stringify(msg) + '\n';
+
+// A host's connection to the service, which comes back by itself: at once
+// after one that worked, else after 250 ms, doubling to 5 s. Left doubled, a
+// host took 5 s to come back after every restart once the service had
+// restarted a few times. onClose(wasUp) after each try, sock while it's up.
+export function serviceLink({ onConnect, onMessage, onError = () => {}, onClose = () => {} }) {
+  const link = { sock: null };
+  const open = (delay) =>
+    setTimeout(() => {
+      const s = net.createConnection(SOCKET);
+      s.on('connect', () => {
+        delay = 0;
+        link.sock = s;
+        onConnect(s);
+      });
+      s.on('data', lineReader(onMessage));
+      s.on('error', onError);
+      s.on('close', () => {
+        const wasUp = link.sock === s;
+        if (wasUp) link.sock = null;
+        onClose(wasUp);
+        open(Math.min(5000, delay * 2 || 250));
+      });
+    }, delay);
+  open(0);
+  return link;
+}

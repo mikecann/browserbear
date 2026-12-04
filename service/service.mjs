@@ -24,6 +24,15 @@ fs.mkdirSync(LOGS, { recursive: true, mode: 0o700 });
 fs.mkdirSync(OUT, { recursive: true, mode: 0o700 });
 const logFile = fs.createWriteStream(path.join(LOGS, 'service.log'), { flags: 'a' });
 const log = (...a) => logFile.write(`${new Date().toISOString()} ${a.join(' ')}\n`);
+// Its stderr goes nowhere (the host starts it detached), so a crash said
+// nothing at all: it goes in the log, then the service exits as before and
+// the next command starts a new one.
+for (const e of ['uncaughtException', 'unhandledRejection']) {
+  process.on(e, (err) => {
+    fs.appendFileSync(path.join(LOGS, 'service.log'), `${new Date().toISOString()} crashed: ${err?.stack || err}\n`);
+    process.exit(1);
+  });
+}
 
 const LOCAL_STATE =
   process.env.BROWSERBEAR_CHROME_LOCAL_STATE || path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'Local State');
@@ -33,7 +42,8 @@ const SETTLE_MS = 600; // after an action, before the follow-up snapshot
 const profiles = new Map();
 const tabOwner = new Map(); // tabId -> instance
 const bearTabs = new Set(); // tabs BrowserBear opened itself (in its own window)
-const tabState = new Map(); // tabId -> { refs: RefMap, last: string[] | null, dialog }
+// tabId -> { refs: RefMap, last: string[] | null, dialog, stuck, cutOffAt, cleared, ... } (state())
+const tabState = new Map();
 const sentTo = new Map(); // tabId -> pages an agent opened or sent it to
 // The user's own tabs an agent has been let into, with claim or --user-tab.
 const claimed = new Set();
@@ -71,8 +81,7 @@ const setHanded = (tabId, on) => {
   on ? handed.add(tabId) : handed.delete(tabId);
   try { fs.writeFileSync(HANDED, JSON.stringify([...handed]), { mode: 0o600 }); } catch (e) { log('cannot save handoffs:', e.message); }
 };
-// Popups the Browser panel saw an agent's page open, in windows of their own.
-// From the clock, not 1: a reply from before a restart that arrives late would
+// Call ids from the clock, not 1: a reply from before a restart that arrives late would
 // otherwise answer the new service's call with the same number (J10 sweep).
 let nextId = Date.now() * 1000;
 
@@ -275,8 +284,8 @@ function startAgentChrome() {
     spawn(process.execPath, [AGENT_HOST], { detached: true, stdio: 'ignore', cwd: HOME }).unref();
     // 40 s: the host may first have to end a browser that updated itself
     // underneath it and won't quit, then start it again (agent/agent-host.mjs).
-    for (let i = 0; i < 400 && !profiles.has('agent-chrome'); i++) await sleep(100);
-    if (!profiles.has('agent-chrome')) throw new Error("the agent's Chrome didn't start; see agent/host.log in BrowserBear's folder");
+    for (let i = 0; i < 400 && !profiles.has(AGENT_INSTANCE); i++) await sleep(100);
+    if (!profiles.has(AGENT_INSTANCE)) throw new Error("the agent's Chrome didn't start; see agent/host.log in BrowserBear's folder");
   })().finally(() => {
     agentChrome = null; // a start that threw is tried again next time
   });
@@ -3323,7 +3332,6 @@ const commands = {
     return (await snapshot(tab)) + (await handoffHint(tab));
   },
 
-  // The page's text, for reading rather than acting. Long pages go to a file.
   // Sign in from 1Password: see fillIn.
   async fill(args) {
     fillingTabs.add(args.tab);
@@ -3369,6 +3377,7 @@ const commands = {
     return { secret: value };
   },
 
+  // The page's text, for reading rather than acting. Long pages go to a file.
   async read({ tab, max = 4000 }) {
     // Straight after a click that navigates, there may be no body yet, or no
     // page to evaluate in at all (passport.service.gov.uk, 30 Oct): wait for
@@ -3653,20 +3662,17 @@ const commands = {
 // instance -> the other copy's instance, both ways.
 const twins = new Map();
 const versionOf = (v) => String(v || '').split('.').map((n) => Number(n));
-// Whether an extension's version is before min. One that doesn't say counts as
-// before (versions came in 0.1); one that isn't numbers (a test's) doesn't.
-function olderThan(v, min) {
-  const [x, y] = [versionOf(v), versionOf(min)];
-  if (x.some(isNaN)) return false;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
-  return false;
-}
-function newer(a, b) {
-  const [x, y] = [versionOf(a.version), versionOf(b.version)];
+// -1, 0 or 1; null when either isn't numbers (a test's). One that doesn't
+// say counts as 0 (versions came in 0.1).
+function compareVersions(a, b) {
+  const [x, y] = [versionOf(a), versionOf(b)];
   if (x.some(isNaN) || y.some(isNaN)) return null;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? a : b;
-  return null;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
+  return 0;
 }
+const olderThan = (v, min) => compareVersions(v, min) === -1;
+// The copy with the newer extension, or null if neither is.
+const newer = (a, b) => ({ 1: a, [-1]: b })[compareVersions(a.version, b.version)] ?? null;
 async function findTwins(p) {
   if (!p.email || p.instance === AGENT_INSTANCE) return;
   const others = [...profiles.values()].filter((q) => q !== p && q.email === p.email && q.instance !== AGENT_INSTANCE);
@@ -3736,12 +3742,11 @@ let busy = 0; // client commands in flight, so a restart waits for them
 
 // Just after a (re)start the hosts haven't said hello yet; give them a moment
 // rather than answer "none connected".
-const startedAt = Date.now();
 async function hostsReady() {
-  if (Date.now() - startedAt > 5_000) return;
-  while (!profiles.size && Date.now() - startedAt < 5_000) await sleep(100);
+  if (Date.now() - STARTED_AT > 5_000) return;
+  while (!profiles.size && Date.now() - STARTED_AT < 5_000) await sleep(100);
   // Each profile's host reconnects on its own clock; let the rest catch up.
-  await sleep(Math.max(0, 1_000 - (Date.now() - startedAt)));
+  await sleep(Math.max(0, 1_000 - (Date.now() - STARTED_AT)));
 }
 
 class FillStopped extends Error {}
@@ -3911,7 +3916,9 @@ async function onClientMessage(conn, msg) {
   };
   busy++;
   try {
-    if (['panelStill', 'panelShow', 'panelAttach', 'panelCdp', 'panelWindow', 'panelResume', 'panelShowChrome'].includes(msg.cmd)) {
+    // The Browser panel's own commands; ones it no longer sends tell an old
+    // Threadbear to update.
+    if (!fn && /^panel[A-Z]/.test(msg.cmd)) {
       await answer(conn, { id: msg.id, ok: true, result: await panel.dispatch(conn, msg) });
       return;
     }

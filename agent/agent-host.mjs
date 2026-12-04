@@ -17,12 +17,11 @@
 // Threadbear's Browser panel reads tabs.json to learn which tabs a thread has,
 // and asks the service for a still of each page and to bring its window forward.
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HOME, SOCKET, line, lineReader } from '../service/wire.mjs';
+import { HOME, SOCKET, line, serviceLink } from '../service/wire.mjs';
 
 export const DIR = path.join(HOME, 'agent');
 const STATE = path.join(DIR, 'tabs.json');
@@ -685,8 +684,8 @@ const browserPid = async () => (await browserCall('SystemInfo.getProcessInfo').c
 
 // ---- The service ----
 
-let sock = null;
-const post = (msg) => sock?.write(line(msg));
+let service = { sock: null };
+const post = (msg) => service.sock?.write(line(msg));
 
 async function onService(msg) {
   if (msg.type) return;
@@ -702,22 +701,15 @@ async function onService(msg) {
   }
 }
 
-function connectService(delay = 0) {
-  setTimeout(() => {
-    const s = net.createConnection(SOCKET);
-    s.on('connect', () => {
-      delay = 0; // a quick retry after the next restart, as in host/browserbear-host.mjs
-      sock = s;
+function connectService() {
+  service = serviceLink({
+    onConnect(s) {
       s.write(line({ type: 'hello', instance: 'agent-chrome', email: null, name: 'agent', browser: BROWSER_NAME, version: 'agent' }));
       log('connected to service');
-    });
-    s.on('data', lineReader(onService));
-    s.on('error', (e) => log('service socket', e.code || e.message));
-    s.on('close', () => {
-      sock = null;
-      connectService(Math.min(5000, delay * 2 || 250));
-    });
-  }, delay);
+    },
+    onMessage: onService,
+    onError: (e) => log('service socket', e.code || e.message),
+  });
 }
 
 // ---- One host at a time ----

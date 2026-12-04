@@ -81,6 +81,12 @@ async function restoreKept() {
 const putBack = restoreKept().catch((e) => console.warn('browserbear: cannot restore state', e));
 let restored = putBack;
 const queue = (job) => (restored = restored.then(job).catch((e) => console.warn('browserbear: cannot keep state', e)));
+const keepHanded = (change) =>
+  queue(async () => {
+    const { handedOff = [] } = await chrome.storage.session.get('handedOff');
+    const next = change(handedOff);
+    if (next !== handedOff) await chrome.storage.session.set({ handedOff: next });
+  });
 
 // Chrome just started, so what was put back (back) is from its last run, and
 // its ids may now belong to the user's windows and tabs. Only that goes: an
@@ -119,7 +125,7 @@ async function hello() {
   const { name, version } = chrome.runtime.getManifest();
   // Id and name: another copy named the same (the Web Store's next to this
   // unpacked one) cuts this one's debugger off, and the service names it.
-  post({ type: 'hello', instance, email: user.email || null, version, extensionId: chrome.runtime.id, extensionName: name, panelPopups: true, screencast: true });
+  post({ type: 'hello', instance, email: user.email || null, version, extensionId: chrome.runtime.id, extensionName: name });
 }
 
 function post(msg) {
@@ -131,18 +137,15 @@ function post(msg) {
 }
 
 async function onMessage(msg) {
-  if (msg.type === 'ping') return post({ type: 'pong' });
   // From the host: whether it has reached the service (it says so as soon as
   // it starts, so "up" also means Chrome could start it).
   if (msg.type === 'service') {
     Object.assign(link, { host: 'up', error: null, service: msg.up });
-    if (!msg.up) { link.profile = null; stopCasts(); }
+    if (!msg.up) link.profile = null;
     return;
   }
   // From the service, after our hello: the name agents will use for us.
   if (msg.type === 'welcome') {
-    // A service that just started has no panel watching any cast of ours.
-    stopCasts();
     Object.assign(link, { host: 'up', error: null, service: true, profile: { name: msg.name || null, email: msg.email || null, dir: msg.dir || null } });
     return;
   }
@@ -327,7 +330,7 @@ const ops = {
     // Chrome's bar across the page you're about to use, and Chrome cuts it off
     // anyway when your password manager's menu appears.
     await detach(tabId);
-    const { bearWindow, handedOff = [] } = await chrome.storage.session.get(['bearWindow', 'handedOff']);
+    const { bearWindow } = await chrome.storage.session.get('bearWindow');
     const agents = tab.windowId === bearWindow;
     const mine = agents && (await userWindow());
     if (mine) {
@@ -339,7 +342,9 @@ const ops = {
     await chrome.windows.update(tab.windowId, { focused: true });
     // Remembered so a link to the same site (Threadbear's ask buttons) can
     // find this tab again rather than open a second one.
-    if (agents && !handedOff.includes(tabId)) await chrome.storage.session.set({ handedOff: [...handedOff, tabId] });
+    // Read and written in one queued step: two handoffs at once each read the
+    // list before either wrote it, and one was lost.
+    if (agents) await keepHanded((list) => (list.includes(tabId) ? list : [...list, tabId]));
     return tabInfo(tab);
   },
 
@@ -365,10 +370,6 @@ const ops = {
   // service says, as only it knows a tab lent with claim or handed over;
   // without a word, only one in BrowserBear's own window.
   async cdp({ tabId, method, params, sessionId, frames }) {
-    // A screencast shows the page as it draws, so the pill stays out of it
-    // for as long as the cast runs, not just around one command.
-    if (method === 'Page.startScreencast') { casting.add(tabId); await hideMark(tabId); }
-    if (method === 'Page.stopScreencast') casting.delete(tabId);
     if (COVERED.test(method)) await hideMark(tabId);
     try {
       await attach(tabId);
@@ -424,7 +425,7 @@ const ops = {
         throw new Error(`${who} is in tab ${tabId} and Chrome won't let BrowserBear in while it's there; clearing it didn't stick (${again?.message}). The page itself is fine`);
       }
     } finally {
-      if (COVERED.test(method) || method === 'Page.stopScreencast') showMarkSoon(tabId);
+      if (COVERED.test(method)) showMarkSoon(tabId);
     }
   },
 
@@ -466,7 +467,11 @@ const ops = {
   async mark({ tabId, mark }) {
     const gen = (markGen.get(tabId) || 0) + 1;
     markGen.set(tabId, gen);
-    await chrome.tabs.get(tabId); // "No tab with id" tells the service it's gone
+    // "No tab with id" tells the service it's gone.
+    await chrome.tabs.get(tabId).catch((e) => {
+      if (markGen.get(tabId) === gen) markGen.delete(tabId);
+      throw e;
+    });
     if (markGen.get(tabId) !== gen) return true;
     const all = await markStore();
     if (markGen.get(tabId) !== gen) return true;
@@ -594,7 +599,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
   await paint(tabId, mark);
   // The new page's pill is drawn showing. If it's meant to be out of the
   // way (a cast to the Browser panel, a click), put it back out of the way.
-  if (showTimers.has(tabId)) await setMarkHidden(tabId, true);
+  if (covered.has(tabId)) await setMarkHidden(tabId, true);
 });
 
 // Tabs that closed this run, and why, as far as Chrome says: the last 100.
@@ -619,6 +624,9 @@ chrome.runtime.onStartup.addListener(() => chrome.storage.local.set({ startedAt:
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   loadErrors.delete(tabId);
   markGen.delete(tabId);
+  clearTimeout(covered.get(tabId)?.timer);
+  covered.delete(tabId);
+  keepHanded((list) => (list.includes(tabId) ? list.filter((id) => id !== tabId) : list));
   const ps = paintState.get(tabId);
   if (ps) { ps.gen++; ps.next = null; ps.abort?.abort(); paintState.delete(tabId); }
   const all = await markStore();
@@ -640,35 +648,29 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 // the check for what's on top of the target) and be in its screenshots: it
 // steps aside for those commands and comes back just after.
 const COVERED = /^(Input\.|DOM\.getNodeForLocation$|Page\.captureScreenshot$)/;
-const showTimers = new Map();
-const casting = new Set(); // tabs streaming to Threadbear's Browser panel
-
-// The service went away without stopping its casts (it crashed, or was
-// killed): a still page sends no frames to notice that by, and a cast keeps
-// the tab attached and its pill hidden.
-function stopCasts() {
-  for (const tabId of casting) {
-    casting.delete(tabId);
-    chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => {});
-    showMarkSoon(tabId);
-  }
-}
+// tabId -> { n: covered commands under way, hiding: whether the pill was
+// hidden (a promise), timer: its return }. Counted: with two at once (the
+// panel's still and an agent's click), the first to finish brought the pill
+// back while the click was still landing, where it could take the click.
+const covered = new Map();
 
 async function hideMark(tabId) {
-  if (!(tabId in (await markStore()))) return;
-  const wasShowing = !showTimers.has(tabId);
-  clearTimeout(showTimers.get(tabId));
-  showTimers.set(tabId, null);
-  if (wasShowing) await setMarkHidden(tabId, true);
+  let c = covered.get(tabId);
+  if (!c) covered.set(tabId, (c = { n: 0, hiding: null, timer: null }));
+  c.n++;
+  clearTimeout(c.timer);
+  c.hiding ??= markStore().then((all) => tabId in all && setMarkHidden(tabId, true).then(() => true), () => false);
+  await c.hiding;
 }
 
 function showMarkSoon(tabId) {
-  if (!showTimers.has(tabId) || casting.has(tabId)) return;
-  clearTimeout(showTimers.get(tabId));
-  showTimers.set(tabId, setTimeout(() => {
-    showTimers.delete(tabId);
-    setMarkHidden(tabId, false);
-  }, 600));
+  const c = covered.get(tabId);
+  if (!c || --c.n > 0) return;
+  c.timer = setTimeout(async () => {
+    if (covered.get(tabId) !== c || c.n > 0) return;
+    covered.delete(tabId);
+    if (await c.hiding) setMarkHidden(tabId, false);
+  }, 600);
 }
 
 function setMarkHidden(tabId, hidden) {
@@ -1006,38 +1008,54 @@ function waitForLoad(tabId, timeoutMs = 30_000) {
   });
 }
 
+// tabId -> the attach under way, shared by commands that arrive together. A
+// detach meanwhile (release, handoff) cancels it, so the attach finishing
+// after can't count the tab attached when Chrome has let go: every command
+// then failed as "not attached" until 30 s of quiet.
+const attaching = new Map();
+
 async function attach(tabId) {
   if (!attached.has(tabId)) {
-    forgetFrames(tabId);
-    try {
-      await chrome.debugger.attach({ tabId }, '1.3');
-      // So dialogs (like "Leave site?") are reported from the first command.
-      await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch((e) => {
-        // Chrome cut us off as we attached (canceled_by_user, when its
-        // "debugging this browser" bar can't show: another copy of BrowserBear
-        // with this name is debugging a tab, see CUT_OFF). Said the way
-        // Chrome says it before a command is sent, so the service knows the
-        // command never ran and tries again: "Detached while handling command"
-        // would read as one that may have (Zoho, 17 Nov 2026).
-        if (/Detached while handling|not attached/.test(String(e?.message))) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (Chrome cut it off as it attached)`);
-        throw e;
-      });
-    } catch (e) {
-      if (!String(e?.message).includes('Another debugger is already attached')) throw e;
-      // Fine if it's ours from before a worker restart, which a command shows.
-      // It may be another's: DevTools, or a second copy of BrowserBear in this
-      // profile (the Web Store's next to an unpacked one, 19 Nov 2026), and
-      // then every command would fail as "not attached" while it's counted ours.
-      // Browser-side, so a page stuck in a dialog or a loop still answers.
-      const ours = await chrome.debugger.sendCommand({ tabId }, 'Target.getTargetInfo').then(() => true, () => false);
-      // Worded so the service doesn't take it for Chrome cutting us off, and retry.
-      if (!ours) throw new Error(`another debugger has tab ${tabId} (DevTools open on it, or a second copy of BrowserBear in this profile: browserbear profiles says), so BrowserBear can't get in. The page itself is fine; close DevTools there, or remove the extra BrowserBear at chrome://extensions`);
+    let a = attaching.get(tabId);
+    if (!a) {
+      forgetFrames(tabId);
+      a = { cancelled: false };
+      a.done = debuggerOn(tabId).finally(() => attaching.get(tabId) === a && attaching.delete(tabId));
+      attaching.set(tabId, a);
     }
+    await a.done;
+    if (a.cancelled) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (let go of while attaching)`);
   }
   clearTimeout(attached.get(tabId));
-  // A cast of a page that isn't changing sends no frames, and so no acks:
-  // that's not idle. Nor is a dialog waiting on an answer.
-  attached.set(tabId, setTimeout(() => (casting.has(tabId) || dialogs.has(tabId) ? attach(tabId) : detach(tabId)), IDLE_DETACH_MS));
+  // A dialog waiting on an answer isn't idle.
+  attached.set(tabId, setTimeout(() => (dialogs.has(tabId) ? attach(tabId) : detach(tabId)), IDLE_DETACH_MS));
+}
+
+async function debuggerOn(tabId) {
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+    // So dialogs (like "Leave site?") are reported from the first command.
+    await chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch((e) => {
+      // Chrome cut us off as we attached (canceled_by_user, when its
+      // "debugging this browser" bar can't show: another copy of BrowserBear
+      // with this name is debugging a tab, see CUT_OFF). Said the way
+      // Chrome says it before a command is sent, so the service knows the
+      // command never ran and tries again: "Detached while handling command"
+      // would read as one that may have (Zoho, 17 Nov 2026).
+      if (/Detached while handling|not attached/.test(String(e?.message))) throw new Error(`Debugger is not attached to the tab with id: ${tabId}. (Chrome cut it off as it attached)`);
+      throw e;
+    });
+  } catch (e) {
+    if (!String(e?.message).includes('Another debugger is already attached')) throw e;
+    // Fine if it's ours from before a worker restart, which a command shows.
+    // It may be another's: DevTools, or a second copy of BrowserBear in this
+    // profile (the Web Store's next to an unpacked one, 19 Nov 2026), and
+    // then every command would fail as "not attached" while it's counted ours.
+    // Browser-side, so a page stuck in a dialog or a loop still answers.
+    const ours = await chrome.debugger.sendCommand({ tabId }, 'Target.getTargetInfo').then(() => true, () => false);
+    // Worded so the service doesn't take it for Chrome cutting us off, and retry.
+    if (!ours) throw new Error(`another debugger has tab ${tabId} (DevTools open on it, or a second copy of BrowserBear in this profile: browserbear profiles says), so BrowserBear can't get in. The page itself is fine; close DevTools there, or remove the extra BrowserBear at chrome://extensions`);
+  }
 }
 
 // Points other extensions' frames in the tab at about:blank (and hides them),
@@ -1097,6 +1115,9 @@ async function mayClearFrames(tabId, frames) {
 }
 
 function forgetFrames(tabId) {
+  const a = attaching.get(tabId);
+  if (a) a.cancelled = true;
+  attaching.delete(tabId);
   frameSessions.delete(tabId);
   autoAttached.delete(tabId);
   dialogs.delete(tabId);
@@ -1105,8 +1126,6 @@ function forgetFrames(tabId) {
 async function detach(tabId) {
   forgetFrames(tabId);
   clearTimeout(attached.get(tabId));
-  // Our own detach ends a cast without an onDetach.
-  if (casting.delete(tabId)) showMarkSoon(tabId);
   attached.delete(tabId);
   // Even when not remembered: a worker restarted since attaching forgets, and
   // release then left Chrome's bar up. Detaching a tab we're not on just fails.
@@ -1115,8 +1134,6 @@ async function detach(tabId) {
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   forgetFrames(tabId);
-  casting.delete(tabId);
-  showMarkSoon(tabId);
   clearTimeout(attached.get(tabId));
   attached.delete(tabId);
   post({ type: 'event', event: 'detached', tabId, reason });
@@ -1146,9 +1163,6 @@ chrome.debugger.onEvent.addListener(({ tabId, sessionId }, method, params) => {
     dialogs.delete(tabId);
     post({ type: 'event', event: 'dialogClosed', tabId });
   }
-  // The Browser panel's picture. Chrome sends the next one once the service
-  // acks this one, so a slow panel gets fewer frames, not a queue.
-  if (method === 'Page.screencastFrame' && casting.has(tabId)) post({ type: 'event', event: 'frame', tabId, params: { data: params.data, sessionId: params.sessionId } });
 });
 
 // The setup page: a checklist of what this profile still needs. It opens by
