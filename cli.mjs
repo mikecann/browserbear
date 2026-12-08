@@ -63,6 +63,7 @@ const USAGE = `browserbear: let agents use your real Chrome profiles
                                                 (made in a 700 folder if it's new), and prints only its length
                                                 (and last 4 characters, for one of 16 or more), so it never goes
                                                 through your output.
+                                                A scheme word in front (FlyV1 fm2_…, Bearer …) is kept with it.
                                                 --replace writes over a key file that's there. Keys in common
                                                 formats (AIza…, AQ.…, sk-…, ghp_…) are blanked in everything else
                                                 BrowserBear prints

@@ -341,8 +341,10 @@ shows (a field's value or an element's text, iframes included, like AI Studio's
 in the Cloud console's frame) and writes it to a file only you can read, in a
 folder only you can open if it makes one. It prints the key's length, and its last 4
 characters if it's 16 or longer, never the key, so it stays out of the agent's transcript; `--replace`
-writes a new key over the old file. Keys in common formats (Google's `AIza…` and `AQ.…`,
-`sk-…`, GitHub's `ghp_…`, Slack's `xox…`, Stripe's and AWS's) are blanked in
+writes a new key over the old file. It takes only the key, nothing around it, except a
+scheme word in front that's part of the token (Fly.io's `FlyV1 fm2_…`, or `Bearer …`,
+`Basic …`, `token …`), which it keeps. Keys in common formats (Google's `AIza…` and `AQ.…`,
+`sk-…`, GitHub's `ghp_…`, Slack's `xox…`, Fly.io's `FlyV1 fm2_…`, Stripe's and AWS's) are blanked in
 everything else BrowserBear prints: snap, read, click diffs, eval and errors.
 Screenshots still show them.
 

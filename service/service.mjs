@@ -1284,12 +1284,15 @@ const KEY_FORMATS = [
   /(?<![A-Za-z0-9])(?:whsec_[A-Za-z0-9+/=]{24,}|shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}|lin_api_[A-Za-z0-9]{30,})/g, // Stripe webhooks, Shopify, Linear
   /(?<![A-Za-z0-9])(?:sntr(?:ys|yu)_[A-Za-z0-9+/=_-]{30,}|pypi-AgE[A-Za-z0-9_-]{40,})/g, // Sentry, PyPI
   /(?<![A-Za-z0-9-])(?:prod|dev|preview|project):[a-z0-9-]+(?::[a-z0-9-]+)?\|[A-Za-z0-9+/=_-]{30,}/g, // Convex deploy key
+  // Fly.io: "FlyV1 fm2_…" deploy tokens, one macaroon or several with commas
+  // between, and fo1_ personal ones (8 Dec 2026).
+  /(?<![A-Za-z0-9])(?:FlyV1 )?fm[12][ar]?_[A-Za-z0-9+/=_-]{20,}(?:,fm[12][ar]?_[A-Za-z0-9+/=_-]{20,})*|(?<![A-Za-z0-9])fo1_[A-Za-z0-9_-]{20,}/g,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, // PEM
 ];
 // The start of one, cut short where a long name is clipped with "…".
 // Snapshots clip long names before anything is blanked, so every format above
 // has its start here, and a private key block that lost its end.
-const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposre]-|xoxe\.xox[bp]-|xapp-|glpat-|hf_|npm_|SG\.|gsk_|r8_|dop_v1_|whsec_|shp(?:at|ss|ca|pa)_|lin_api_|sntr(?:ys|yu)_|pypi-)|(?<![A-Z0-9])AKIA|GOCSPX-|(?<![A-Za-z0-9-])(?:prod|dev|preview|project):[a-z0-9-]+(?::[a-z0-9-]+)?\|)[A-Za-z0-9._+/=-]{4,}(?=…)|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[A-Za-z0-9+/= \r\n]|\\[nr])*(?:-{1,5}(?:E(?:N(?:D[A-Z ]*-{0,5})?)?)?)?(?=…)/g;
+const KEY_CLIPPED = /(?:AIza|(?<![A-Za-z0-9._-])AQ\.|(?<![A-Za-z0-9])(?:sk-|(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|xox[abposre]-|xoxe\.xox[bp]-|xapp-|glpat-|hf_|npm_|SG\.|gsk_|r8_|dop_v1_|whsec_|shp(?:at|ss|ca|pa)_|lin_api_|sntr(?:ys|yu)_|pypi-)|(?<![A-Z0-9])AKIA|GOCSPX-|(?<![A-Za-z0-9-])(?:prod|dev|preview|project):[a-z0-9-]+(?::[a-z0-9-]+)?\|)[A-Za-z0-9._+/=-]{4,}(?=…)|(?<![A-Za-z0-9])(?:FlyV1 )?f(?:m[12][ar]?|o1)_[A-Za-z0-9._+/=,-]{4,}(?=…)|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[A-Za-z0-9+/= \r\n]|\\[nr])*(?:-{1,5}(?:E(?:N(?:D[A-Z ]*-{0,5})?)?)?)?(?=…)/g;
 const redactText = (text) =>
   // Clipped ones first: a long key cut short can still look whole, and its
   // "end" would be from the middle (Codex's review).
@@ -1301,6 +1304,18 @@ const redact = (v, depth = 0) => {
   if (depth > 50) return '[too deep to show]';
   if (Array.isArray(v)) return v.map((x) => redact(x, depth + 1));
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [redactText(k), redact(x, depth + 1)]));
+};
+
+// Some tokens are a scheme word, a space and the key, and the whole of that is
+// the token: Fly.io's deploy tokens are "FlyV1 fm2_…" (8 Dec 2026), and pages
+// show "Bearer …", "Basic …" or "token …" ready to paste into a header. secret
+// takes one of those whole. Anything else with a space in it is still more
+// than the key: a label beside it, or a sentence.
+const AUTH_SCHEME = /^(?:FlyV1|Bearer|Basic|Token|Bot) ([A-Za-z0-9._~+\/=,:|-]{12,})$/i;
+const schemeAndKey = (value) => {
+  const key = AUTH_SCHEME.exec(value)?.[1];
+  // Looks like a key, not a word: a digit, a symbol, or a capital past its first letter.
+  return !!key && /[0-9_+\/=]|.[A-Z]/.test(key);
 };
 
 // A field's value, or an element's text.
@@ -3503,7 +3518,7 @@ const commands = {
     });
     const value = typeof result?.value === 'string' ? result.value.trim() : '';
     if (!value) throw new Error(`${found.ref || 'that'} in tab ${tab} is empty, so nothing was written. A key a page hides until "Show key" is clicked needs that first`);
-    if (/\s/.test(value)) throw new Error(`${found.ref || 'that'} in tab ${tab} holds more than one word, so it isn't just the key and nothing was written. Point at the field or element with the key alone`);
+    if (/\s/.test(value) && !schemeAndKey(value)) throw new Error(`${found.ref || 'that'} in tab ${tab} holds more than one word, so it isn't just the key and nothing was written. Point at the field or element with the key alone`);
     return { secret: value };
   },
 
