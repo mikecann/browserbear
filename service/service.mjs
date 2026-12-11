@@ -174,7 +174,11 @@ const quoted = (names) => names.map((n) => `"${n}"`).join(', ');
 // since agents copy that back (5 Nov: "Michael (mike.cann@gmail.com)" was
 // refused by the very error that listed it). It's still the whole of one.
 const printed = (p) => (p.name && p.email ? `${p.name} (${p.email})` : null);
-const isCalled = (p, w) => [p.name, p.menuName, p.email, p.dir, printed(p)].some((v) => v?.toLowerCase() === w);
+// A profile not signed in to Chrome has no name BrowserBear can learn: it goes
+// by the short id `describe` prints for it, which agents copy back (Tinker
+// Desk, 11 Dec 2026: "connected: 9f1a402c" refused --profile 9f1a402c).
+const shortId = (p) => (p.name || p.email ? null : p.instance.slice(0, 8));
+const isCalled = (p, w) => [p.name, p.menuName, p.email, p.dir, printed(p), shortId(p)].some((v) => v?.toLowerCase() === w);
 const nearly = (names, w) => names.filter((n) => n?.toLowerCase().includes(w));
 
 async function findProfile(want) {
@@ -3233,10 +3237,16 @@ const commands = {
         `(${NO_NAMES})`,
       ].filter(Boolean).join('\n'));
     }
-    return withTwins(known.map((p) => {
-      const c = connected.find((x) => x.email && x.email === p.email);
-      return `${c ? '●' : '○'} ${p.name} (${p.email || 'not signed in'}, ${p.dir})${c ? '' : ': extension not connected'}`;
-    }).join('\n'));
+    // A profile not signed in to Chrome connects with no email, so it can't be
+    // matched to Chrome's list: it's listed by the id it goes by instead.
+    const unplaced = connected.filter((x) => x.instance !== AGENT_INSTANCE && !known.some((p) => x.email && p.email === x.email));
+    return withTwins([
+      ...known.map((p) => {
+        const c = connected.find((x) => x.email && x.email === p.email);
+        return `${c ? '●' : '○'} ${p.name} (${p.email || 'not signed in'}, ${p.dir})${c ? '' : ': extension not connected'}`;
+      }),
+      ...unplaced.map((x) => `● ${describe(x)}${x.email ? '' : `: a profile not signed in to Chrome, so BrowserBear can't tell which of the above it is. Use --profile ${describe(x)}, or sign in to Chrome there to name it`}`),
+    ].join('\n'));
   },
 
   async tabs({ profile }) {

@@ -6,7 +6,11 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 home="$HOME/Library/Application Support/BrowserBear"
 hosts="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
-node=$(command -v node)
+node=$(command -v node || true)
+if [ -z "$node" ] || [ "$("$node" -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then
+  echo "BrowserBear needs Node 22 or newer (https://nodejs.org), and node on your PATH." >&2
+  exit 1
+fi
 # Two ids may talk to the host: the Chrome Web Store build, and an unpacked
 # checkout (its id comes from the "key" in the manifest, so it's the same
 # everywhere).
@@ -56,4 +60,5 @@ fi
 ln -sf "$root/cli.mjs" "$HOME/.local/bin/browserbear"
 chmod 755 "$root/cli.mjs"
 echo "Installed. Native host: $hosts/dev.browserbear.host.json"
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "~/.local/bin isn't on your PATH, so add it to use \`browserbear\`: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" ;; esac
 [ "${1:-}" = "--store" ] || echo "Add the extension to each profile: rerun with --store to have Chrome offer the Web Store build, or load $root/extension unpacked for the newest (chrome://extensions, Developer mode, Load unpacked)."

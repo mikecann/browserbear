@@ -188,9 +188,18 @@ browser has no pill in the page; the panel's Done button finishes `handoff --wai
 
 ## Install (for now)
 
+You need macOS, Google Chrome and Node 22 or newer (`node -v`).
+
 ```sh
+git clone https://github.com/mikecann/browserbear.git
+cd browserbear
 ./scripts/install.sh     # native host for every profile, and `browserbear` in ~/.local/bin
 ```
+
+Keep the folder where it is: Chrome runs the host from it. If `browserbear` isn't
+found afterwards, `~/.local/bin` isn't on your PATH: add
+`export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal.
+The installer pins the `node` it found, so run it again after switching Node versions.
 
 Then add the extension to each Chrome profile you want agents to use. The Chrome Web
 Store listing is live (unlisted): `./scripts/install.sh --store` makes Chrome offer it in
