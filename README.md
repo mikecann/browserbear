@@ -186,6 +186,14 @@ Stills stay in memory.
 show the thread's Browser panel (without switching the thread you're on), as that
 browser has no pill in the page; the panel's Done button finishes `handoff --wait`.
 
+Threadbear's "Open in Chrome ›" menu on a link uses two more of the panel's commands,
+which belong to no thread. `panelChromeWindows` lists your own Chrome windows (not the
+agents' browser, nor BrowserBear's window) by profile, the one you were last in first,
+with each tab's title, address and icon. The icons come from Chrome's own favicon cache
+(the extension's `favicon` permission), so no site is asked for one. `panelChromeOpen`
+opens an http(s) link as a new tab in the window picked and brings that window forward.
+A profile whose extension is older than 0.3.19 is left out of the list.
+
 ## Install (for now)
 
 You need macOS, Google Chrome and Node 22 or newer (`node -v`).

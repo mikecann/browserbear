@@ -15,7 +15,7 @@ const AGENT = 'agent-chrome';
 // bar up, so those are taken far less often, and never once he has the tab.
 const FRESH_MS = { agent: 3_000, chrome: 20_000 };
 
-export function createPanel({ home, profiles, call, mark, handed = () => false, beforeStill = async () => {} }) {
+export function createPanel({ home, profiles, call, mark, handed = () => false, beforeStill = async () => {}, sameProfile = (a, b) => a === b, learnNames = async () => {} }) {
   const file = path.join(home, 'panel-tabs.json');
   let saved = [];
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
@@ -113,6 +113,48 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
     return {};
   }
 
+  // Threadbear's "Open in Chrome ›" menu on a link: each of the user's own
+  // Chrome windows, by profile, the one they were last in first. Not the
+  // agents' browser, which isn't theirs to browse in. A profile whose
+  // extension is too old to list its windows (or doesn't answer quickly) is
+  // left out rather than hold the menu up.
+  let namesAskedAt = 0;
+  async function chromeWindows() {
+    const mine = profiles().filter(p => p.instance !== AGENT);
+    // Chrome's Local State can't be read on Mike's Mac, so a profile's name
+    // comes from Chrome's Profiles menu. Asked in the background, at most once
+    // a minute: the menu shows emails until the name is known.
+    if (mine.some(p => p.email && !p.name) && Date.now() - namesAskedAt > 60_000) {
+      namesAskedAt = Date.now();
+      learnNames().catch(() => {});
+    }
+    const answers = await Promise.all(mine.map(p => call(p, 'windows', {}, 2_000).then(r => ({ p, r }), () => null)));
+    const windows = [];
+    const icons = {};
+    const listed = [];
+    for (const a of answers) {
+      // Two copies of the extension in one profile both list its windows.
+      if (!a || !Array.isArray(a.r?.windows) || listed.some(q => sameProfile(q.instance, a.p.instance))) continue;
+      listed.push(a.p);
+      const profile = { id: a.p.instance, name: a.p.name || null, email: a.p.email || null };
+      for (const w of a.r.windows) windows.push({ profile, ...w });
+      Object.assign(icons, a.r.icons);
+    }
+    // Most recently focused first; never-focused ones keep their order at the end.
+    windows.sort((a, b) => (b.focusedAt ?? -1) - (a.focusedAt ?? -1));
+    return { windows, icons };
+  }
+
+  // The link as a new tab in the window picked, which comes to the front.
+  async function chromeOpen({ profile: instance, windowId, url }) {
+    const p = instance !== AGENT && profiles().find(q => q.instance === instance);
+    if (!p) throw new Error('This Chrome profile is not connected to BrowserBear.');
+    if (!Number.isInteger(windowId)) throw new Error('Say which window.');
+    if (!/^https?:\/\//i.test(String(url))) throw new Error('Only http and https links open in Chrome.');
+    await call(p, 'openInWindow', { windowId, url }, 5_000);
+    return {};
+  }
+
   return { remember, state,
     handedOff(tabId, instance) {
       const t = tabs.get(key(instance, tabId));
@@ -123,6 +165,9 @@ export function createPanel({ home, profiles, call, mark, handed = () => false, 
       const args = msg.args || {};
       if (msg.cmd === 'panelStill') return still(msg.thread, args);
       if (msg.cmd === 'panelShow') return show(msg.thread, args);
+      // Not a thread's pages, so these need no thread.
+      if (msg.cmd === 'panelChromeWindows') return chromeWindows();
+      if (msg.cmd === 'panelChromeOpen') return chromeOpen(args);
       throw new Error('This Browser panel is from an older Threadbear: update it to see this thread\'s pages.');
     },
     disconnected(instance) {

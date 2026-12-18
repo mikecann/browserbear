@@ -600,6 +600,11 @@ const panel = createPanel({ home: HOME, profiles: () => [...profiles.values()], 
     const owner = await whose(tabId);
     await unlessAgents(tabId, owner);
     return owner.who !== 'handed' && owner.who !== 'user';
+  },
+  sameProfile,
+  learnNames: async () => {
+    const menu = await menuProfiles();
+    if (Array.isArray(menu)) learnNames(menu);
   } });
 
 // What the pill in an agent's tab says it's doing, per command.

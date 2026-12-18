@@ -195,14 +195,70 @@ const tabInfo = (t) => ({
 // Which window is yours, as opposed to BrowserBear's own: the one you last had in
 // front. Kept in session storage because this worker sleeps between jobs;
 // the listener below wakes it for each focus change.
+// Also notes when each of your windows last had the focus, so Threadbear's
+// "Open in Chrome" menu can list the one you were just in first.
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  const at = Date.now();
   await restored;
   const { bearWindow } = await chrome.storage.session.get('bearWindow');
   if (windowId === bearWindow) return;
   const win = await chrome.windows.get(windowId).catch(() => null);
-  if (win?.type === 'normal') await chrome.storage.session.set({ userWindow: windowId });
+  if (win?.type !== 'normal') return;
+  await chrome.storage.session.set({ userWindow: windowId });
+  noteFocus(windowId, at);
 });
+
+// Window id -> when it last got the focus. Read and written in one queued
+// step, as focus can hop between windows faster than storage answers. Only
+// the most recent few are kept: ids of closed windows are never reused while
+// Chrome runs, so old ones only take up room.
+const FOCUS_KEPT = 50;
+const noteFocus = (windowId, at) =>
+  queue(async () => {
+    const { focusedAt = {} } = await chrome.storage.session.get('focusedAt');
+    focusedAt[windowId] = at;
+    const recent = Object.entries(focusedAt).sort((a, b) => b[1] - a[1]).slice(0, FOCUS_KEPT);
+    await chrome.storage.session.set({ focusedAt: Object.fromEntries(recent) });
+  });
+
+// Tab icons from Chrome's own favicon cache (the "favicon" permission), so
+// nothing is fetched from the sites. Keyed by the page's origin, as a site's
+// tabs nearly always share one; by the whole address for other pages; none
+// for a blank or New Tab page. Kept in memory while the worker lives, so the
+// menu's next look is quick.
+const ICONS_KEPT = 300;
+const favicons = new Map(); // key -> data URL
+const iconKey = (url) => {
+  if (!url || /^about:blank\b|^chrome:\/\/(newtab|new-tab-page)\b/i.test(url)) return null;
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) ? u.origin : url;
+  } catch {
+    return null;
+  }
+};
+async function iconFor(key, tab) {
+  if (favicons.has(key)) {
+    const data = favicons.get(key);
+    favicons.delete(key); // to the back of the line, as one just used
+    favicons.set(key, data);
+    return data;
+  }
+  const res = await fetch(chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(tab.url)}&size=32`));
+  if (!res.ok) throw new Error(`favicon ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const data = `data:${res.headers.get('content-type') || 'image/png'};base64,${btoa(binary)}`;
+  // Chrome answers with its plain globe for a page whose icon it doesn't have
+  // yet (one still loading), so that isn't kept: the next look may get the real one.
+  if (tab.favIconUrl && tab.status === 'complete') {
+    favicons.set(key, data);
+    if (favicons.size > ICONS_KEPT) favicons.delete(favicons.keys().next().value);
+  }
+  return data;
+}
 
 async function userWindow() {
   const { bearWindow, userWindow: id } = await chrome.storage.session.get(['bearWindow', 'userWindow']);
@@ -358,6 +414,59 @@ const ops = {
     const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: probePage, args: [text ?? null] }).catch(() => []);
     if (!frames.some((f) => f.result != null)) return { signInForm: null, text: null };
     return { signInForm: frames.some((f) => f.result?.signInForm), text: frames.some((f) => f.result?.text) };
+  },
+
+  // Your windows and their tabs, for Threadbear's "Open in Chrome" menu: not
+  // BrowserBear's own window, which is the agents'. A window never seen
+  // focused (since Chrome or this extension started) has no focusedAt, except
+  // the last one focused, which counts as now. That one's asked for rather
+  // than taken from each window's `focused`, which is false for them all
+  // while another app is in front (and true for them all in headless Chrome).
+  // A window that has a time keeps it: the last one focused has the latest anyway.
+  async windows() {
+    const [all, last, { bearWindow, focusedAt = {} }] = await Promise.all([
+      chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
+      chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null),
+      chrome.storage.session.get(['bearWindow', 'focusedAt']),
+    ]);
+    const now = Date.now();
+    const mine = all.filter((w) => w.id !== bearWindow);
+    const wanted = new Map(); // icon key -> a tab to look it up by
+    for (const w of mine) for (const t of w.tabs || []) {
+      const key = iconKey(t.url || t.pendingUrl);
+      if (key && !wanted.has(key)) wanted.set(key, t);
+    }
+    // One icon that can't be had leaves that tab without one, not the menu empty.
+    const found = {};
+    await Promise.all([...wanted].map(([key, t]) => iconFor(key, { ...t, url: t.url || t.pendingUrl }).then((d) => (found[key] = d), () => {})));
+    const windows = mine.map((w) => ({
+      windowId: w.id,
+      focused: w.focused,
+      incognito: w.incognito,
+      minimized: w.state === 'minimized',
+      focusedAt: focusedAt[w.id] ?? (w.id === last?.id ? now : null),
+      tabs: (w.tabs || []).map((t) => {
+        const key = iconKey(t.url || t.pendingUrl);
+        return { title: (t.title || '').replace(MARK_PREFIX, ''), url: t.url || t.pendingUrl || '', active: t.active, icon: key && found[key] ? key : null };
+      }),
+    }));
+    return { windows, icons: found };
+  },
+
+  // Threadbear's "Open in Chrome": a link as a new tab in the window picked,
+  // brought to the front. Only web pages: this mustn't become a way to open
+  // file: or javascript: addresses in your profile.
+  async openInWindow({ windowId, url }) {
+    let protocol;
+    try {
+      protocol = new URL(url).protocol;
+    } catch {}
+    if (protocol !== 'http:' && protocol !== 'https:') throw new Error('only http and https links open in a window');
+    const win = await chrome.windows.get(windowId);
+    if (win.state === 'minimized') await chrome.windows.update(windowId, { state: 'normal' });
+    const tab = await chrome.tabs.create({ windowId, url, active: true });
+    await chrome.windows.update(windowId, { focused: true });
+    return { tabId: tab.id, windowId };
   },
 
   async focus({ tabId }) {
