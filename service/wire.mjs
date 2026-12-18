@@ -1,6 +1,7 @@
 // The two wire formats BrowserBear speaks, and where its files live.
 //  - Chrome native messaging: 4-byte little-endian length, then JSON.
 //  - Everything on the local socket: one JSON object per line.
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,21 @@ export const HOME = process.env.BROWSERBEAR_HOME || path.join(os.homedir(), 'Lib
 export const SOCKET = path.join(HOME, 'browserbear.sock');
 export const LOGS = path.join(HOME, 'logs');
 export const OUT = path.join(HOME, 'out'); // screenshots and page dumps
+
+// The one Chrome profile the user keeps open (19 Dec 2026: windows of several
+// profiles at once kept confusing Mike). Another profile that isn't
+// connected is refused rather than opened, unless the agent asks with
+// --open-profile. Its email (or whole name) is in this file, written by
+// `browserbear main-profile <email>`; without the file it's Mike's.
+export const MAIN_PROFILE_FILE = path.join(HOME, 'main-profile');
+export const DEFAULT_MAIN_PROFILE = 'mike.cann@gmail.com';
+export function mainProfile() {
+  try {
+    return fs.readFileSync(MAIN_PROFILE_FILE, 'utf8').trim() || DEFAULT_MAIN_PROFILE;
+  } catch {
+    return DEFAULT_MAIN_PROFILE;
+  }
+}
 
 export function encodeNative(msg) {
   const body = Buffer.from(JSON.stringify(msg));

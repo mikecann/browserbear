@@ -31,9 +31,17 @@ browserbear CLI (or Threadbear)
   Chrome's Profiles menu ("Michael (convex.dev)") still work, and
   `browserbear profiles` lists the menu's profiles too.
 - A profile with no Chrome window open has no extension running, so it isn't
-  connected. Ask for it anyway and BrowserBear opens a window for it (by email with
-  Chrome's `--profile-email`, or by name from the Profiles menu, which needs
-  Accessibility), waits for it to connect and carries on.
+  connected. One profile is the main one, the one you keep open (`mike.cann@gmail.com`
+  unless `browserbear main-profile <email>` says otherwise; it's kept in `main-profile`
+  in BrowserBear's folder): ask for that, or any profile that's connected, and it works.
+  If the main one has no window, BrowserBear opens one (by email with Chrome's
+  `--profile-email`, or by name from the Profiles menu, which needs Accessibility),
+  waits for it to connect and carries on. It won't pop up any other profile's window by
+  itself, as several profiles' windows at once are confusing: an agent gets an error
+  telling it to use the main profile, or hand you the page to sign in there. Only for a
+  login that truly works nowhere else (Convex's Slack, which Okta signs out of a personal
+  profile) does it add `--open-profile`, which opens that profile as before.
+  `browserbear profiles` marks the main one.
 - Snapshots list headings and things you can click or type in, with refs (`e12`) that
   stay on the same element. After the first look you get only what changed, so most
   steps cost a few hundred tokens rather than 15k.

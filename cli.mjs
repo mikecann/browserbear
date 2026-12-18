@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { HOME, SOCKET, line, lineReader } from './service/wire.mjs';
+import { HOME, SOCKET, line, lineReader, MAIN_PROFILE_FILE, DEFAULT_MAIN_PROFILE, mainProfile } from './service/wire.mjs';
 import { createHandoffWatch } from './service/handoff-wait.mjs';
 import { parse, argsFor, flagError } from './service/cli-args.mjs';
 
@@ -108,13 +108,19 @@ both unless --user-tab, so only when they asked for it.
                                                 you never see the values. No login saved: handoff instead
   browserbear agent-only [on|off]               keep agents to the agents' own browser (--profile agent) and refuse
                                                 the user's own profiles. Off unless turned on
+  browserbear main-profile [<email>]            the one Chrome profile the user keeps open (default ${DEFAULT_MAIN_PROFILE});
+                                                with an email, makes that the main one. For the user to set, not agents
 
 A profile is its whole Chrome name, email or folder, in any case: "Work", "you@company.com", "Default",
 "Profile 2". Part of a name doesn't count: you get the candidates back, and an error if two profiles share it.
 open and tabs print the profile they actually used. Folders need Chrome's profile list, which macOS can block;
-names also work from Chrome's Profiles menu. A profile that isn't connected is opened in Chrome for you.
-browserbear profiles shows what works. --profile agent is the agents' own browser (Helium, else Chrome), with
-its own sign-ins, started when first asked for; fill only works there.
+names also work from Chrome's Profiles menu. browserbear profiles shows what works, and marks the main one.
+The user keeps one Chrome profile open, the main one: use it, or any profile that's already connected (●).
+If the main one isn't connected, BrowserBear opens it for you. It won't open any other: if a site needs a
+sign-in, open it in the main profile and hand it over (handoff --wait). Only when that login truly can't
+work there (Convex's Slack, which Okta signs out of the personal profile), add --open-profile to open
+that profile's window, and say why in your reply. --profile agent is the agents' own browser (Helium, else
+Chrome), with its own sign-ins, started when first asked for; fill only works there.
 
 A flag's value goes after it or after =: --profile Work, --profile=Work. After a lone --, everything is
 text, flags too: browserbear type 12 e3 -- --not-a-flag`;
@@ -279,7 +285,13 @@ const openedId = (text) => /^opened tab (\d+)/.exec(text)?.[1];
 // A switch file the service checks on every command, so it works whether or
 // not the service is running (Mike's agent-only trial, 6 Nov 2026).
 const AGENT_ONLY = path.join(HOME, 'agent-only');
-if (cmd === 'agent-only') {
+if (cmd === 'main-profile') {
+  // A file, like agent-only, so it holds whether or not the service is running.
+  const want = pos[0]?.trim();
+  if (want) fs.mkdirSync(HOME, { recursive: true }), fs.writeFileSync(MAIN_PROFILE_FILE, `${want}\n`);
+  const main = mainProfile();
+  console.log(`main profile: ${main}${fs.existsSync(MAIN_PROFILE_FILE) ? '' : ' (the default)'}. Other profiles' windows open only with --open-profile`);
+} else if (cmd === 'agent-only') {
   const want = pos[0];
   if (want === 'on') fs.mkdirSync(HOME, { recursive: true }), fs.writeFileSync(AGENT_ONLY, `turned on ${new Date().toISOString()}\n`);
   else if (want === 'off') fs.rmSync(AGENT_ONLY, { force: true });

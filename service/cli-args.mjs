@@ -45,6 +45,8 @@ export function flagError(flags) {
 }
 
 const nth = (flags) => (flags.nth === undefined ? undefined : Number(flags.nth));
+// --open-profile: open a window for a profile that isn't the main one.
+const openProfile = (flags) => !!flags['open-profile'];
 
 // The request's args for a command, or null if there's no such command.
 export function argsFor(cmd, pos, flags) {
@@ -54,11 +56,11 @@ export function argsFor(cmd, pos, flags) {
     case 'status':
     case 'reload':
     case 'tabs':
-      return { profile: flags.profile };
+      return { profile: flags.profile, openProfile: openProfile(flags) };
     case 'open':
-      return { profile: flags.profile, url: a };
+      return { profile: flags.profile, url: a, openProfile: openProfile(flags) };
     case 'claim':
-      return { profile: flags.profile, match: pos.join(' ') };
+      return { profile: flags.profile, match: pos.join(' '), openProfile: openProfile(flags) };
     case 'snap':
       return { tab: a, full: !!flags.full };
     case 'click':

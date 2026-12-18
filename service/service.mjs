@@ -11,7 +11,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, LOGS, OUT, SOCKET, line, lineReader } from './wire.mjs';
+import { HOME, LOGS, OUT, SOCKET, line, lineReader, mainProfile } from './wire.mjs';
 import { createMarks } from './marks.mjs';
 import { domainOf, looksLikeEmail, menuProfiles, openByEmail, openByMenu } from './chrome.mjs';
 import { RefMap, compact, cut, diff, sameApartFromFocus } from './snapshot.mjs';
@@ -181,7 +181,28 @@ const shortId = (p) => (p.name || p.email ? null : p.instance.slice(0, 8));
 const isCalled = (p, w) => [p.name, p.menuName, p.email, p.dir, printed(p), shortId(p)].some((v) => v?.toLowerCase() === w);
 const nearly = (names, w) => names.filter((n) => n?.toLowerCase().includes(w));
 
-async function findProfile(want) {
+// The main profile (service/wire.mjs), and what to call it in an error: its
+// name and email where BrowserBear knows them.
+const menuNameOf = (email) => [...menuNames].find(([e]) => e.toLowerCase() === email.toLowerCase())?.[1];
+function mainLabel(main, known) {
+  const m = main.toLowerCase();
+  const p = [...profiles.values()].find((x) => isCalled(x, m));
+  if (p) return describe(p);
+  const k = known?.find((x) => [x.name, x.email, x.dir].some((v) => v?.toLowerCase() === m));
+  if (k) return `${k.name} (${k.email || 'not signed in'})`;
+  const name = menuNameOf(main);
+  return name ? `${name} (${main})` : main;
+}
+function notMain(want, main, known) {
+  return new Error(
+    `"${want}" has no Chrome window open, and BrowserBear won't open one for it: the user keeps just one Chrome profile open, ${mainLabel(main, known)}, ` +
+      `as windows from several at once confuse them. Use --profile ${main} instead; if the site needs a sign-in there, open it and run browserbear handoff <tab> --wait so they sign in there once. ` +
+      `Only if that sign-in truly can't work in it (Convex's Slack, which Okta signs out of the personal profile), run this again with --open-profile, and say why in your reply.`,
+  );
+}
+
+// open: --open-profile, to open a window for a profile that isn't the main one.
+async function findProfile(want, { open = false } = {}) {
   if (profiles.has(want)) return profiles.get(want);
   // The agent's own Chrome: started when it's first asked for (agent/agent-host.mjs).
   // Its host may only be reconnecting, as every host drops when the service
@@ -216,7 +237,8 @@ async function findProfile(want) {
   if ((hit = find())) return hit;
   // Not connected: most likely Chrome has no window open for it, so its
   // extension isn't running. Open it, rather than send the agent off to do it
-  // (Title lab, 2 Nov: a Codex agent gave up here).
+  // (Title lab, 2 Nov: a Codex agent gave up here), if it's the main profile
+  // or the agent asked with --open-profile (below).
   const menu = await menuProfiles();
   if (Array.isArray(menu)) {
     learnNames(menu);
@@ -243,6 +265,12 @@ async function findProfile(want) {
     if (near.length) throw new Error(`no profile is called "${want}"; it has to be the whole name, email or folder. Did you mean ${quoted(near)}?`);
     throw fail(Array.isArray(menu) ? (names.length ? "it isn't in Chrome's Profiles menu" : "Chrome isn't running") : `BrowserBear couldn't read Chrome's Profiles menu (${menu.error})`);
   }
+  // Only the main profile's window is opened unasked: windows of several
+  // profiles at once confused Mike (19 Dec 2026). Another needs --open-profile.
+  const main = mainProfile();
+  const m = main.toLowerCase();
+  const isMain = [w, email, ...listed.flatMap((p) => [p.name, p.email, p.dir])].some((v) => v?.toLowerCase() === m) || (named && menuNameOf(main) === named);
+  if (!open && !isMain) throw notMain(want, main, known);
   // Opened a moment ago and nothing connected: another window won't help.
   const key = email || named;
   if (Date.now() - (noBear.get(key) || 0) < NO_BEAR_MS) {
@@ -3227,6 +3255,10 @@ const commands = {
     const withTwins = (list) => [list, ...pairs.map(([a, b]) => `(${describe(a)} has two BrowserBear extensions, ${a.version} and ${b.version}, which each keep their own idea of which tabs are agents'. Remove the older one at chrome://extensions in that profile.)`), ...clashLine()].join('\n');
     const connected = [...profiles.values()];
     const known = chromeProfiles();
+    // The main profile (service/wire.mjs) is marked, as the one to use.
+    const m = mainProfile().toLowerCase();
+    const main = (list) => (list.some((v) => v?.toLowerCase() === m) ? ' (main)' : '');
+    const mainHint = `(The main profile, ${mainProfile()}, is the one the user keeps open and the one to use. Another that isn't connected opens only with --open-profile, when a sign-in truly can't work in the main one.)`;
     if (!known) {
       // Chrome's Profiles menu still says which profiles exist.
       const menu = await menuProfiles();
@@ -3234,11 +3266,12 @@ const commands = {
       learnNames(names);
       const unmatched = names.filter((n) => !connected.some((p) => p.menuName === n));
       return withTwins([
-        ...connected.map((p) => `● ${describe(p)}`),
-        ...unmatched.map((n) => `○ ${n}`),
+        ...connected.map((p) => `● ${describe(p)}${main([p.name, p.menuName, p.email, p.dir])}`),
+        ...unmatched.map((n) => `○ ${n}${main([n]) || (menuNameOf(m) === n ? ' (main)' : '')}`),
         unmatched.length
-          ? `(○ is in Chrome's Profiles menu but not matched to a connected profile: BrowserBear only learns a connected profile's email, so it may be one of the ● above. \`--profile "<name>"\` opens it.)`
-          : Array.isArray(menu) ? null : `(BrowserBear couldn't read Chrome's Profiles menu: ${menu.error}. \`--profile <email>\` still opens a profile that isn't connected.)`,
+          ? `(○ is in Chrome's Profiles menu but not matched to a connected profile: BrowserBear only learns a connected profile's email, so it may be one of the ● above. \`--profile "<name>" --open-profile\` opens it.)`
+          : Array.isArray(menu) ? null : `(BrowserBear couldn't read Chrome's Profiles menu: ${menu.error}. \`--profile <email> --open-profile\` still opens a profile that isn't connected.)`,
+        mainHint,
         `(${NO_NAMES})`,
       ].filter(Boolean).join('\n'));
     }
@@ -3248,14 +3281,15 @@ const commands = {
     return withTwins([
       ...known.map((p) => {
         const c = connected.find((x) => x.email && x.email === p.email);
-        return `${c ? '●' : '○'} ${p.name} (${p.email || 'not signed in'}, ${p.dir})${c ? '' : ': extension not connected'}`;
+        return `${c ? '●' : '○'} ${p.name} (${p.email || 'not signed in'}, ${p.dir})${main([p.name, p.email, p.dir])}${c ? '' : ': extension not connected'}`;
       }),
       ...unplaced.map((x) => `● ${describe(x)}${x.email ? '' : `: a profile not signed in to Chrome, so BrowserBear can't tell which of the above it is. Use --profile ${describe(x)}, or sign in to Chrome there to name it`}`),
+      mainHint,
     ].join('\n'));
   },
 
-  async tabs({ profile }) {
-    const list = profile ? [await findProfile(profile)] : [...profiles.values()];
+  async tabs({ profile, openProfile }) {
+    const list = profile ? [await findProfile(profile, { open: openProfile })] : [...profiles.values()];
     const out = [];
     const listed = new Set();
     for (const p of list) {
@@ -3290,8 +3324,8 @@ const commands = {
   // Long enough for the agents' browser to restart itself first, when it has
   // updated underneath itself (agent/agent-host.mjs).
   async open(args) {
-    const { profile, url, thread } = args;
-    const p = await findProfile(profile);
+    const { profile, url, thread, openProfile } = args;
+    const p = await findProfile(profile, { open: openProfile });
     const tab = remember(p.instance, await call(p, 'open', { url, thread }, OPEN_OP_MS));
     args.noteTab = tab.tabId; // for the cleared-frame note
     panel.remember(tab.tabId, thread, p.instance, true);
@@ -3319,11 +3353,11 @@ const commands = {
   // Find one of Mike's own tabs by a bit of its URL or title.
   // Or by its id, to take on a tab the user asked an agent to work in.
   async claim(args) {
-    const { match, profile, thread, userTab } = args;
+    const { match, profile, thread, userTab, openProfile } = args;
     const m = String(match ?? '').trim();
     // An empty match is in every address.
     if (!m) throw new Error("claim needs part of a tab's address or title, or its id");
-    const list = profile ? [await findProfile(profile)] : [...profiles.values()];
+    const list = profile ? [await findProfile(profile, { open: openProfile })] : [...profiles.values()];
     let hits = [];
     for (const p of list) {
       for (const t of await call(p, 'tabs')) {
@@ -3807,9 +3841,9 @@ const commands = {
 
   // After changing the extension's files: reloads it in every connected
   // profile (unpacked installs don't notice changes by themselves).
-  async reload({ profile } = {}) {
+  async reload({ profile, openProfile } = {}) {
     const names = [];
-    for (const p of profile ? [await findProfile(profile)] : profiles.values()) {
+    for (const p of profile ? [await findProfile(profile, { open: openProfile })] : profiles.values()) {
       await call(p, 'reload').catch(() => {});
       names.push(describe(p));
     }
