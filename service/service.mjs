@@ -1355,12 +1355,20 @@ const schemeAndKey = (value) => {
   return !!key && /[0-9_+\/=]|.[A-Z]/.test(key);
 };
 
-// A field's value, or an element's text.
+// A field's value, or an element's text, and the labels on it that snap
+// reads its name from. Google Cloud's "OAuth client created" dialog has the
+// client secret only in a Copy button's aria-label ("Copy to clipboard:
+// GOCSPX-…", 19 Dec 2026). Not placeholder: that's an example, not a key.
 const READ_SECRET = `function () {
   const el = this.nodeType === 1 ? this : this.parentElement;
-  if (el.matches('input, textarea, select')) return el.value;
-  return el.innerText ?? el.textContent;
+  const text = el.matches('input, textarea, select') ? el.value : el.innerText ?? el.textContent;
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
+    .map((id) => el.getRootNode().getElementById?.(id)?.textContent || '').join(' ');
+  const labels = ['aria-label', 'title', 'alt', 'aria-description'].map((a) => el.getAttribute(a)).concat(by);
+  return { text, labels: labels.filter((l) => typeof l === 'string' && l) };
 }`;
+// The keys in common formats that a piece of text holds, each once.
+const keysIn = (text) => [...new Set(KEY_FORMATS.flatMap((re) => text.match(re) || []))];
 
 const WAKES = new Set(['secret', 'eval', 'click', 'hover', 'type', 'key', 'upload', 'snap', 'read', 'shot']);
 const LOOKS_FIRST = new Set(['snap', 'read', 'shot']);
@@ -3565,7 +3573,15 @@ const commands = {
     })().catch(() => {
       throw new Error(`in tab ${tab}, that element couldn't be read (the page may have changed, or opened a dialog); snap it to see`);
     });
-    const value = typeof result?.value === 'string' ? result.value.trim() : '';
+    const read = result?.value && typeof result.value === 'object' ? result.value : {};
+    const value = typeof read.text === 'string' ? read.text.trim() : '';
+    // A key only in a label (a Copy button's "Copy to clipboard: GOCSPX-…"):
+    // just the key, when what the element says has none of its own.
+    if (!keysIn(value).length) {
+      const inLabels = keysIn((Array.isArray(read.labels) ? read.labels : []).filter((l) => typeof l === 'string').join('\n'));
+      if (inLabels.length === 1) return { secret: inLabels[0] };
+      if (inLabels.length > 1) throw new Error(`${found.ref || 'that'} in tab ${tab} has more than one key in its labels, so nothing was written. Point at an element with one key`);
+    }
     if (!value) throw new Error(`${found.ref || 'that'} in tab ${tab} is empty, so nothing was written. A key a page hides until "Show key" is clicked needs that first`);
     if (/\s/.test(value) && !schemeAndKey(value)) throw new Error(`${found.ref || 'that'} in tab ${tab} holds more than one word, so it isn't just the key and nothing was written. Point at the field or element with the key alone`);
     return { secret: value };

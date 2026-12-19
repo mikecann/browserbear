@@ -368,7 +368,10 @@ folder only you can open if it makes one. It prints the key's length, and its la
 characters if it's 16 or longer, never the key, so it stays out of the agent's transcript; `--replace`
 writes a new key over the old file. It takes only the key, nothing around it, except a
 scheme word in front that's part of the token (Fly.io's `FlyV1 fm2_…`, or `Bearer …`,
-`Basic …`, `token …`), which it keeps. Keys in common formats (Google's `AIza…` and `AQ.…`,
+`Basic …`, `token …`), which it keeps. Where the element's value or text has no key in
+a common format but a label on it does (its `aria-label`, `aria-labelledby`, `title`,
+`alt` or `aria-description`, like the Google Cloud console's Copy button labelled
+"Copy to clipboard: GOCSPX-…"), it takes just the key out of the label. Keys in common formats (Google's `AIza…` and `AQ.…`,
 `sk-…`, GitHub's `ghp_…`, Slack's `xox…`, Fly.io's `FlyV1 fm2_…`, Stripe's and AWS's) are blanked in
 everything else BrowserBear prints: snap, read, click diffs, eval and errors.
 Screenshots still show them.

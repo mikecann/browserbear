@@ -19,6 +19,9 @@ const AQ_KEY = 'AQ.Ab8RN6Lq_fakeKeyForBrowserBear-Test.x9Zk2Pw7Qm4Vt1Ys3';
 // Fly.io's (8 Dec 2026): a scheme word, a space and the key, all of it the token. Made up.
 const FLY = 'FlyV1 fm2_lJPECAAAAAAAFak3FlyMacaroonForBrowserBear0123456789+/abcdefgh==,fm2_lJPEFak3SecondMacaroonForBrowserBear0123';
 const BEARER = 'Bearer eyJhbGciOiJIUzI1NiJ9.Fak3BearerForBrowserBear';
+// Google Cloud's "OAuth client created" dialog (19 Dec 2026): the client
+// secret only in a Copy button's aria-label. Made up.
+const OAUTH = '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rNYMi';
 
 const FRAME = `<!doctype html><title>Credentials</title>
 <label>API key <input id="key" readonly value="${KEY}"></label>
@@ -32,7 +35,11 @@ const FRAME = `<!doctype html><title>Credentials</title>
 <p>Header: <code id="bearer">${BEARER}</code></p>
 <p id="scheme-word">Bearer authentication</p>
 <p id="labelled">Your token ${FLY}</p>
-<p>New kind: <span id="aq">${AQ_KEY}</span>. See the FAQ.html page, or AQ. for short.</p>`;
+<p>New kind: <span id="aq">${AQ_KEY}</span>. See the FAQ.html page, or AQ. for short.</p>
+<button id="copy-oauth" aria-label="Copy to clipboard: ${OAUTH}"><i class="icon"></i></button>
+<button id="copy-titled" title="Copy ${OAUTH}">Copy</button>
+<span id="oauth-name">Client secret ${OAUTH}</span><button id="copy-by" aria-labelledby="oauth-name">Copy</button>
+<button id="copy-two" aria-label="Copy ${OAUTH} or ${KEY}"></button>`;
 
 test('secret writes a key from a cross-origin frame to a private file, printing only its end', { skip: !CFT && 'no Chrome for Testing' }, async (t) => {
   const frames = http.createServer((req, res) => {
@@ -127,6 +134,27 @@ test('secret writes a key from a cross-origin frame to a private file, printing 
   assert.equal(fs.statSync(path.dirname(fly)).mode & 0o777, 0o700);
   await browserbear('secret', TAB, '--css', '#bearer', '--to', fly, '--replace');
   assert.equal(fs.readFileSync(fly, 'utf8'), BEARER + '\n');
+
+  // A key only in a label: snap blanks it, and secret takes just the key out
+  // of the label, by ref, from aria-label, title or aria-labelledby. A label
+  // with two keys writes nothing.
+  assert.match(snap, /button "Copy to clipboard: \[a key ending NYMi; browserbear secret saves it to a file\]"/);
+  assert.doesNotMatch(snap, /Fak3OAuth/);
+  const copyRef = snap.match(/(e\d+) button "Copy to clipboard: /)[1];
+  const oauth = path.join(dir, 'oauth', 'client-secret');
+  const oauthSaid = await browserbear('secret', TAB, copyRef, '--to', oauth);
+  assert.equal(oauthSaid.trim(), `wrote the key (${OAUTH.length} characters, ending NYMi) to ${oauth}, readable only by you`);
+  assert.equal(fs.readFileSync(oauth, 'utf8'), OAUTH + '\n');
+  for (const css of ['#copy-titled', '#copy-by']) {
+    fs.writeFileSync(oauth, 'old\n');
+    const said = await browserbear('secret', TAB, '--css', css, '--to', oauth, '--replace');
+    assert.doesNotMatch(said, /Fak3OAuth/);
+    assert.equal(fs.readFileSync(oauth, 'utf8'), OAUTH + '\n', css);
+  }
+  const two = await fails('secret', TAB, '--css', '#copy-two', '--to', path.join(dir, 'f'));
+  assert.match(two, /more than one key in its labels, so nothing was written/);
+  assert.doesNotMatch(two, /Fak3OAuth|AIzaSy/);
+  assert.equal(fs.existsSync(path.join(dir, 'f')), false);
 
   // Several matches: the error doesn't quote them, as they'd be the key.
   const several = await fails('secret', TAB, '--css', 'span, code', '--to', path.join(dir, 'c'));
