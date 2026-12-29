@@ -18,6 +18,7 @@ import { domainOf, looksLikeEmail, menuProfiles, openByEmail, openByMenu } from 
 import { RefMap, compact, cut, diff, sameApartFromFocus } from './snapshot.mjs';
 import { createPanel } from './panel.mjs';
 import { createCalls } from './calls.mjs';
+import { DRAWS, LEFT_OUT, copyNote, onScreen } from './page-copy.mjs';
 import { allowedFor, loginsFor, pickLogin, secretsFor } from './onepassword.mjs';
 import { tbPath, showBrowserPanel } from './threadbear.mjs';
 
@@ -395,7 +396,20 @@ const OPEN_WAIT_MS = Number(process.env.BROWSERBEAR_OPEN_WAIT_MS) || 20_000;
 const noBear = new Map(); // email or menu name -> when it was opened and nothing connected
 const NO_BEAR_MS = 10 * 60_000;
 
-const call = (profile, op, args, timeoutMs) => profile.calls.call(op, args, timeoutMs);
+// One picture of a tab at a time. Two at once (the panel's small still and an
+// agent's shot) leave Chrome with the still's scale: that shot and every one
+// after it has the page shrunk into a corner (29 Dec 2026).
+const picturing = new Map(); // "instance tab" -> the last one asked for, settled or not
+function call(profile, op, args, timeoutMs) {
+  const send = () => profile.calls.call(op, args, timeoutMs);
+  if (op !== 'still' && !(op === 'cdp' && args.method === 'Page.captureScreenshot')) return send();
+  const key = `${profile.instance} ${args.tabId}`;
+  const before = picturing.get(key);
+  const mine = before ? before.then(send) : send();
+  const settled = mine.then(() => {}, () => {}).then(() => picturing.get(key) === settled && picturing.delete(key));
+  picturing.set(key, settled);
+  return mine;
+}
 
 // A profile that may only be reconnecting, given up to RECONNECT_MS to come
 // back: every host drops for a moment when the service restarts (as it does
@@ -1473,6 +1487,42 @@ const DRAWN = `new Promise((resolve) => {
 
 async function drawn(tabId) {
   await evaluate(tabId, DRAWN).catch(unlessStuck);
+}
+
+// While another user has the Mac's screen, see page-copy.mjs. A page that can't
+// say (a JS dialog, a stuck script) isn't drawn either way.
+const draws = (tabId) => evaluate(tabId, DRAWS).then((yes) => yes === true, (e) => (unlessCutOff(e), false));
+
+// A shot of a tab in the user's Chrome while another user has the Mac's screen:
+// a picture of a saved copy of it, taken in the agents' browser, which has no
+// window to be drawn on a screen, so it doesn't matter whose that is. Chrome
+// can be slow to answer then, seconds for each thing asked on a busy Mac (29 Dec 2026), so what
+// can be asked at once is, and whether the page is drawn after all is found
+// out alongside rather than first.
+async function shotOffScreen(tabId) {
+  const why = "another user has this Mac's screen, so Chrome isn't drawing its pages, and";
+  const agent = await findProfile('agent');
+  if (!agent.windowless) throw new Error(`${why} the agents' browser has windows too (agent-window is on), so there's no way to picture tab ${tabId} until this user is back on screen. snap and read work`);
+  const drawn = draws(tabId);
+  const copy = Promise.all([isolatedIn(tabId).then((run) => run(LEFT_OUT)), cdp(tabId, 'Page.captureSnapshot', { format: 'mhtml' })]).then(([left, { data }]) => ({ left, copy: data }));
+  // Sometimes Chrome does draw then, and a real shot beats a copy. Yes comes
+  // within a frame or two, so a copy that's ready waits that long for it; no
+  // takes a second or more. A copy that failed doesn't matter if it's yes.
+  const saved = await copy.then(
+    async (c) => ((await Promise.race([drawn, sleep(250)])) ? null : c),
+    async (e) => {
+      if (await drawn) return null;
+      throw e;
+    },
+  );
+  if (!saved) return cdp(tabId, 'Page.captureScreenshot', { format: 'png' });
+  try {
+    const { data, missing } = await call(agent, 'picture', saved, 45_000);
+    return { data, note: copyNote(missing) };
+  } catch (e) {
+    e.message = `${why} picturing a copy of tab ${tabId} didn't work: ${e.message}. snap and read work`;
+    throw e;
+  }
 }
 
 // Every iframe in the tab, by frame id: { session, parent, url, inProcess }.
@@ -3692,9 +3742,16 @@ const commands = {
     return `${text.slice(0, max)}\n… ${text.length - max} more characters in ${file}`;
   },
 
-  async shot({ tab, file }) {
-    await wake(tab);
-    const { data } = await cdp(tab, 'Page.captureScreenshot', { format: 'png' });
+  async shot(args) {
+    const { tab } = args;
+    let { file } = args;
+    let data;
+    // The agents' browser draws whoever is on screen, unless it has windows.
+    // onClientMessage has just woken the page, so off screen it isn't asked again.
+    if (onScreen() || (await ownerOf(tab)).windowless) {
+      await wake(tab);
+      ({ data } = await cdp(tab, 'Page.captureScreenshot', { format: 'png' }));
+    } else ({ data, note: args.shotNote } = await shotOffScreen(tab));
     file ||= path.join(OUT, `tab-${tab}-${Date.now()}.png`);
     fs.writeFileSync(file, Buffer.from(data, 'base64'), { mode: 0o600 });
     return file;
@@ -4331,7 +4388,7 @@ async function onClientMessage(conn, msg) {
     // (2 Dec 2026). handoff --wait watches without it.
     if (typeof args.tab === 'number' && handed.has(args.tab) && DEBUGS.has(msg.cmd) && owner?.p?.instance !== AGENT_INSTANCE) note = [note, handedNote(args.tab)].filter(Boolean).join('\nbrowserbear: ');
     const result = await fn(args).then((r) => ({ r }), (e) => ({ e }));
-    note = withCleared(note);
+    note = withCleared([note, args.shotNote].filter(Boolean).join('\nbrowserbear: ') || undefined);
     if (readsBack && fillCount.get(args.tab) !== fillsBefore) throw new Error(`${msg.cmd} in tab ${args.tab} ran while 1Password fill was signing in there, so what it read is withheld. Run it again`);
     await refuseIfFilled();
     if (result.e) throw result.e;

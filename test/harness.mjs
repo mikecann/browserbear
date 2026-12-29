@@ -35,6 +35,9 @@ export async function startBear(t, onOp, extraEnv = {}, { instance = 'inst-1', e
     BROWSERBEAR_AGENT_HOST: path.join(root, 'test', 'fakes', 'agent-host.mjs'),
     BROWSERBEAR_AGENT_APP: '/nonexistent/No Browser.app',
     BROWSERBEAR_AGENT_PORT: '9',
+    // This user has the screen, whoever really does while the tests run: a file
+    // of theirs stands in for /dev/console.
+    BROWSERBEAR_CONSOLE: localState,
     ...extraEnv,
   };
 

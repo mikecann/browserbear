@@ -28,6 +28,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MAC, agentHosts, argsOf, programOf } from '../service/platform.mjs';
+import { COPY_ORIGIN, filesOf, putBack } from '../service/page-copy.mjs';
 import { AGENT_START_ERROR, HOME, SOCKET, agentWindowWanted, line, serviceLink } from '../service/wire.mjs';
 
 export const DIR = path.join(HOME, 'agent');
@@ -472,7 +473,11 @@ function tabIdFor(targetId) {
   return ids[targetId];
 }
 
-const isTab = (t) => t.type === 'page' && !t.url.startsWith('devtools://');
+// Not one `picture` has open for a moment, which is in a browser context of its own.
+const pictureContexts = new Set();
+const NO_SCRIPTS = "script-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'";
+const copyRequests = new Map(); // its session -> what answers its requests
+const isTab = (t) => t.type === 'page' && !t.url.startsWith('devtools://') && !pictureContexts.has(t.browserContextId);
 
 function track(info) {
   if (!isTab(info)) return null;
@@ -638,6 +643,7 @@ async function goTo(tab, url, enableTimeoutMs) {
 
 function onEvent(m) {
   const { method, params, sessionId } = m;
+  if (method === 'Fetch.requestPaused') return copyRequests.get(sessionId)?.(params);
   if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
     track(params.targetInfo);
     writeState();
@@ -783,6 +789,47 @@ const ops = {
       clip: { x: view.pageX, y: view.pageY, width: view.clientWidth, height: view.clientHeight, scale },
     }, session, 8_000);
     return { data, at: Date.now() };
+  },
+
+  // A picture of a page saved from the user's Chrome, while that isn't drawn
+  // (service/page-copy.mjs). In a context of its own, so it's in no history
+  // and has none of this browser's sign-ins, and it's never one of the tabs.
+  // Every request is answered from the copy or refused. The dead proxy is for
+  // any that Fetch doesn't see.
+  async picture({ copy, left }) {
+    const files = filesOf(copy);
+    const { browserContextId } = await browserCall('Target.createBrowserContext', { disposeOnDetach: true, proxyServer: 'http://127.0.0.1:9', proxyBypassList: '<-loopback>' });
+    pictureContexts.add(browserContextId);
+    let session = null;
+    try {
+      const { targetId } = await browserCall('Target.createTarget', { url: 'about:blank', browserContextId, newWindow: true, background: true, width: left.width, height: left.height });
+      ({ sessionId: session } = await browserCall('Target.attachToTarget', { targetId, flatten: true }));
+      const page = (method, params, timeoutMs = 10_000) => browserCall(method, params, session, timeoutMs);
+      copyRequests.set(session, ({ requestId, request }) => {
+        const file = files.get(request.url.split('#')[0]);
+        const answer = file
+          ? ['Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: file.type }, { name: 'access-control-allow-origin', value: '*' }, { name: 'content-security-policy', value: NO_SCRIPTS }], body: file.body.toString('base64') }]
+          : ['Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }];
+        page(...answer).catch(() => {}); // the picture's taken and the page has gone
+      });
+      await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+      await page('Emulation.setDeviceMetricsOverride', { width: left.width, height: left.height, deviceScaleFactor: left.scale, mobile: false });
+      const { errorText } = await page('Page.navigate', { url: COPY_ORIGIN }, 20_000);
+      if (errorText) throw new Error(errorText);
+      const js = async (expression) => {
+        const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+        if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+        return r.result.value;
+      };
+      for (let i = 0; i < 100 && (await js(`location.href === ${JSON.stringify(COPY_ORIGIN)} && document.readyState`)) !== 'complete'; i++) await sleep(100);
+      const missing = await js(putBack(left));
+      const { data } = await page('Page.captureScreenshot', { format: 'png' });
+      return { data, missing };
+    } finally {
+      copyRequests.delete(session);
+      await browserCall('Target.disposeBrowserContext', { browserContextId }, undefined, 5_000).catch((e) => log("couldn't close a page copy:", e.message));
+      pictureContexts.delete(browserContextId);
+    }
   },
 
   // With the new code: a fresh copy of this host takes over before it goes.
